@@ -32341,7 +32341,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       speak: z.string().optional().describe('A PERSON SAYING THESE EXACT WORDS TO CAMERA — the default for any "make my photo talk" / spokesperson / talk-to-camera ask. Pass with `creator` or a portrait as `refImage`: the video model films them saying it in their own voice, matched to who they are, and the length follows the words (leave durationSeconds out). `prompt` is then the staging (e.g. "natural", "walking in a park"). Real footage, not an animated photo; generate_avatar is the animated-photo look, only when asked for by name'),
       creator: z.string().optional().describe('STAR A SAVED CREATOR in this clip — their id from list_creators, or the name you know them by, or a PRESET AI creator from list_creators presets (exact name or id; free, no generation). Their saved portrait rides first among the references as the on-camera person, with their saved consent, exactly as render_ad casts them; a real person saved from a photo keeps their real face on camera. An unknown name is refused by name, nothing charged.'),
       angles: z.boolean().optional().describe('OFF BY DEFAULT, only when asked: with `creator`, also send their saved extra views (pose plates, up to 2) beside the portrait. A test showed no visible gain, and each view adds ~25 s before the render starts. Skipped when the face library is busy; the render always goes ahead on the portrait.'),
-      refImages: z.array(z.string()).optional().describe('images (paths or URLs) that must all appear, up to `refs.max` (one-image models: the first); with `refs.promptAddressed`, name them Image 1, Image 2… in order. With `refImage` as well, that frame is Image 1 and these follow it: kling-4, kling-4-flash and minimax-h3-max-ref open exactly on the frame and keep the others as references; kling-3 keeps them as subjects.'),
+      refImages: z.array(z.string()).optional().describe('images (paths or URLs) that must all appear, up to `refs.max` (one-image models: the first); with `refs.promptAddressed`, name them Image 1, Image 2… in order. With `refImage` as well, that frame is Image 1 and these follow it: kling-4, kling-4-flash and minimax-h3-max-ref open exactly on the frame and keep the others as references; kling-3 keeps them as subjects; Seedance, Wan 3.0, HappyWan, FLUX 3.1, Magi and Muse take a first frame alone, so the others are left out.'),
       refVideo: z.string().optional().describe("URL of an existing video to EDIT rather than generate from scratch — the clip is transformed per your prompt, keeping the SOURCE clip’s aspect ratio and, on models hermoso_capabilities marks `sourceLength`, its LENGTH (their `durations` are the per-second price ladder; a durationSeconds sent is reported as unused). Trim the source to change the length. Omit `model` for the default editor, or name a model whose videoEdit is true in hermoso_capabilities (a named model that cannot edit is refused, nothing charged); refImage rides along as the look of what the edit adds. With extend:true this is instead the clip to EXTEND. Omit to generate a fresh clip."),
       endImage: z.string().optional().describe('local path or URL of the LAST frame: the clip travels from refImage (required with it) to this image. Only models with endFrame true in hermoso_capabilities take it; any other named model is refused by name, nothing charged.'),
       loop: z.boolean().optional().describe('true = a seamless loop: its last frame flows back into its first. Only models with loop true in hermoso_capabilities; needs refImage unless it says loopFromText. No endImage.'),
@@ -32439,18 +32439,21 @@ function buildTools(rawServer, opts = {}, sink = null) {
         else { a = { ...a, refImages: [...(a.refImages || []), ...photos] }; _prodUsed = got.products; _prodNote = adForText(_prodUsed[0], _prodUsed); }
       } else if (_ask) _prodNote = '\n⚠ The product\'s photo was not used: refVideo edits the clip you gave it. The clip was made without it.';
     }
-    const _k4 = /^kling-4(?:-hdr|-flash)?$/.test(a.model || '');
-    if (!_k4 && a.model && (a.refImages || []).length > 1) { let pick = null; try { const st = await apiGet('/api/generate/status'); pick = (st?.options?.video?.models || []).find((m) => m.id === a.model); } catch {}
-      const max = Number(pick?.refs?.max) || 0; if (max && a.refImages.length > max) _prodNote += `\n⚠ ${pick.label || a.model} takes ${max} picture${max === 1 ? '' : 's'}: only the first ${max === 1 ? 'one' : max} of the ${a.refImages.length} sent ${max === 1 ? 'is' : 'are'} used.`; }
+    let _overNote = '';
+    if (a.model && (a.refImages || []).length > 1) { let pick = null; try { const st = await apiGet('/api/generate/status'); pick = (st?.options?.video?.models || []).find((m) => m.id === a.model); } catch {}
+      const max = Number(pick?.refs?.max) || 0; if (max && a.refImages.length > max) _overNote = `\n⚠ ${pick.label || a.model} takes ${max} picture${max === 1 ? '' : 's'}: only the first ${max === 1 ? 'one' : max} of the ${a.refImages.length} sent ${max === 1 ? 'is' : 'are'} used.`; }
     if (a.endImage) a = { ...a, endImage: await toRef(a.endImage) };
-    if (a.dryRun) { const { dryRun: _dr, ...rest } = a; const q = await quoteJob('video', { ...rest, refImage, modelExplicit: !!a.model }); return ok(quoteText(q, 'This video clip') + (q?.picturesNote ? `\n⚠ ${q.picturesNote}` : '') + _prodNote, { raw: q }); }
-    if (_k4 && (a.refImages || []).length > 1 && chatReplyHost(mcpCtx.getStore(), isRemote())) {
-      const _left = (await quoteJob('video', { ...a, refImage, modelExplicit: true }).catch(() => null))?.picturesNote;
-      if (_left) return ok(`NOTHING WAS RENDERED and nothing was charged. ${_left}\n\nTell the user, then call again with only the pictures to use.`, { refused: 'pictures_left_out' });
+    if (a.dryRun) { const { dryRun: _dr, ...rest } = a; const q = await quoteJob('video', { ...rest, refImage, modelExplicit: !!a.model }); return ok(quoteText(q, 'This video clip') + (q?.picturesNote ? `\n⚠ ${q.picturesNote}` : _overNote) + _prodNote, { raw: q }); }
+    if (!a.refVideo && (a.refImages || []).length > (refImage ? 0 : 1) && chatReplyHost(mcpCtx.getStore(), isRemote())) {
+      const _left = (await quoteJob('video', { ...a, refImage, modelExplicit: !!a.model }).catch(() => null))?.picturesNote;
+      const _alone = /^With a first frame/.test(_left || '');
+      const [_kq, _rq] = _alone ? await Promise.all([a.model ? quoteJob('video', { ...a, refImage, model: 'kling-4', modelExplicit: true }).catch(() => null) : null, quoteJob('video', { ...a, refImage: undefined, refImages: [refImage, ...a.refImages], modelExplicit: !!a.model }).catch(() => null)]) : [];
+      const _allRefs = _rq && !_rq.refused && !_rq.picturesNote, _kp = _kq && !_kq.picturesNote ? _kq.priceCredits || _kq.credits : 0;
+      if (_left) return ok(`NOTHING WAS RENDERED and nothing was charged. ${_left}\n\nTell the user${a.model ? ' and let them choose' : ''}, then ${_kp > 0 ? `call again with model "kling-4", which opens on that frame and uses them all, for about ${_kp} credits; or ` : ''}call again with only the pictures to use${_allRefs ? ', or with every picture in refImages and no refImage: all are used then, and the first frame becomes a reference instead of the exact opening' : ''}.`, { refused: 'pictures_left_out' });
     }
     const r = await renderJob('video', { ...a, refImage, modelExplicit: !!a.model, ...(a.cameraTrajectory ? { cameraTrajectory: a.cameraTrajectory } : a.cameraMove ? { cameraTrajectory: a.cameraMove } : {}) }, 'MCP video');
     const _iid = renderPayload(r)?.interactionId;
-    return okVideo(`Video ready: ${r.url}${r.model ? `  (${r.model})` : ''}  [job ${r.jobId}]${_iid ? `\ninteractionId: ${_iid} (pass it with extend:true on the same model to continue this clip)` : ''}${switchNote(r)}${_srcLenNote}${_prodNote}`, r);
+    return okVideo(`Video ready: ${r.url}${r.model ? `  (${r.model})` : ''}  [job ${r.jobId}]${_iid ? `\ninteractionId: ${_iid} (pass it with extend:true on the same model to continue this clip)` : ''}${switchNote(r)}${_srcLenNote}${r?.picturesNote ? '' : _overNote}${_prodNote}`, r);
   }));
 
   server.registerTool('generate_avatar', {
@@ -33389,7 +33392,7 @@ function memoryNoteVerdict(text) {
         autopilot: z.boolean().optional().describe('posts ready for review'),
         weeklyPosts: z.boolean().optional().describe('weekly email about your posts'),
         creatorActivity: z.boolean().optional().describe('creator campaign digest'),
-        chatgptIdeas: z.boolean().optional().describe('weekly idea to try in ChatGPT (accounts connected to ChatGPT)'),
+        chatgptIdeas: z.boolean().optional().describe('weekly idea to try in ChatGPT (paused, none are sent)'),
         all: z.boolean().optional().describe('master switch; off = only sign-in and billing emails arrive'),
       }).optional().describe('email switches by group; pass only the ones you are changing'),
       zeroRetention: z.boolean().optional().describe('zero content retention on/off (account-wide; turning it on clears stored content and needs confirm:true)'),
