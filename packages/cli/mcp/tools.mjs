@@ -16,6 +16,7 @@ import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { wellFormedValue, wellFormedString } from './well-formed.mjs';
 import { makeRepeatMemo, repeatRefusalKey, repeatRefusalText, isMemoRefusal, makeFinalMemo, finalRefusalOf, finalRefusalText, finalRefusalNote, makeWaitMemo, waitRefusalOf, waitRefusalText, balanceStamp } from './repeat-refusal.mjs';
 import { BRAND_REPLACE_CODE, brandHost, brandLabel, brandReplaceRefusal, namesReplacedBrand, replacesDifferentBrand } from './brand-replace.mjs';
+import { accountMissing, accountArgOf, ACCOUNT_KINDS, ACCOUNT_ARG_WORDS } from './account-pick.mjs';
 import { settleActionWord } from './action-words.mjs';
 import { argsRefusedText, missingArgsText, CALL_BRAND_TOOLS, CONTEXT_SYM, UNKNOWN_ARGS_SYM, UNKNOWN_ARGS_DETAIL_SYM, UNKNOWN_ARGS_REFUSED_SYM, argGuardMode, argGuardRefuses, productInstead, declaredArgKeys, didYouMean, unknownArgs, unknownArgsNote, unknownArgsDetail, argRenames, settleAccountsArg, settleCallArgs, CALL_ARGS_SHAPE, applyArgRenames, RENAMED_ARGS_SYM, renamedArgsNote, callBrandPlan, brandArgIsProfile, CALL_BRAND_SYM, askedOnly, unheardNotForReal, namedArgKeys, notForRealNote, notForRealData, asksPrice, priceOnlyMissing, priceOnlyArgs } from './arg-guard.mjs';
 import { MOTION_STYLE_IDS, motionStyleMenu } from './motion-styles.mjs';
@@ -613,6 +614,12 @@ function notConnectedHint(e, msg, widget = false) {
 
 export { MULTI_ACCOUNT_CHANNELS, accountScopedTool };
 const ACCOUNT_ARG = z.string().optional().describe(ACCOUNT_ARG_TEXT);
+const withAccountChoice = (name, def) => {
+  const arg = accountArgOf(name), shape = def?.inputSchema?.shape || def?.inputSchema, f = arg && shape?.[arg];
+  if (!f || f.safeParse(undefined).success) return def;
+  const next = f.optional().describe(`${String(f.description || '').replace(/; required — /, '; ').replace(/[.;,\s]+$/, '')}. ${ACCOUNT_ARG_WORDS}`);
+  return { ...def, inputSchema: { ...shape, [arg]: next } };
+};
 export const withAccountArg = (name, def) => {
   const s = def && def.inputSchema;
   if (!accountScopedTool(name) || !s || typeof s !== 'object' || s instanceof z.ZodType || Object.prototype.hasOwnProperty.call(s, 'account')) return def;
@@ -918,7 +925,8 @@ const wrap = (fn) => {
       const _claim = _sm?.key ? await claimToolKey(_tool, _sm.key, args, _st) : null;
       if (_claim?.answer) return noPitchOnWidget(_claim.answer);
       let r;
-      try { r = await toolCtx.run(_st, () => fn(args, extra)); }
+      const _ak = accountMissing(_tool, args);
+      try { r = await toolCtx.run(_st, async () => { if (!_ak) return fn(args, extra); const p = await apiGet(ACCOUNT_KINDS[_ak].path); return p?.needsAccount ? ok(p.note, p) : fn({ ...args, [p.arg]: p.id }, extra); }); }
       catch (e) { try { e.message = chargeTruth(e.message, (_st.apiCharged || 0) + (_st.jobCharged || 0)); } catch {} if (_claim) await finishToolKey(_claim, _st, null, e); throw e; }
       try { r = replyChargeTruth(r, (_st.apiCharged || 0) + (_st.jobCharged || 0)); } catch {}
       if (_claim) await finishToolKey(_claim, _st, r, null);
@@ -1405,6 +1413,7 @@ const AD_RESULT_HTML = String.raw`<div id="root"></div>
     var t = String((out && (out.type || out.kind)) || hint || '').toLowerCase(), a = H.input();
     if (/image|thumb|static|photo|resize|headline/.test(t)) return 'image';
     if (t === 'weekplan') return 'week of posts';
+    if (t === 'cloudimport') return 'import';
     if (t) return 'video';
     return (a.durationSeconds || a.duration || a.templateId) ? 'video' : '';
   }
@@ -5137,6 +5146,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
         try { if (handler) handler._hermosoTool = name; } catch {}
         if (def?._meta?.['openai/outputTemplate'] === AD_RESULT_URI) CARD_TOOLS.add(name);
         try { noteBrandKeys(name, def); } catch {}
+        def = withAccountChoice(name, def);
         def = withAccountArg(name, def);
         def = withSpendArgs(name, def, group);
         def = withAllowDuplicateArg(name, def);
@@ -18126,8 +18136,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
     encoding: z.enum(['utf-8', 'base64']).optional().describe('utf-8 (default) for text, base64 for binary'),
     url: z.string().optional().describe('instead of content: the url of a file put through upload_file (or any public https file)'),
   });
-  const pageOut = { ok: z.boolean().optional(), created: z.boolean().optional(), page: z.any().optional(), pages: z.array(z.any()).optional(), source: z.any().optional(), changed: z.array(z.string()).optional(), removed: z.array(z.string()).optional(), dryRun: z.boolean().optional(), needsConfirm: z.boolean().optional(), unpublished: z.boolean().optional(), enabled: z.boolean().optional(), terms: z.string().optional(), note: z.string().optional() };
+  const pageOut = { ok: z.boolean().optional(), needsName: z.boolean().optional(), created: z.boolean().optional(), page: z.any().optional(), pages: z.array(z.any()).optional(), source: z.any().optional(), changed: z.array(z.string()).optional(), removed: z.array(z.string()).optional(), dryRun: z.boolean().optional(), needsConfirm: z.boolean().optional(), unpublished: z.boolean().optional(), enabled: z.boolean().optional(), terms: z.string().optional(), note: z.string().optional() };
   const pageName = z.string().describe('the page name, which is its address: spring-sale is served at https://spring-sale.hermoso.page');
+  const pageNameOpt = z.string().optional().describe('the page name (spring-sale for https://spring-sale.hermoso.page). Leave out when the brand has one page; with several, the answer lists them');
+  const pageOrAsk = (a) => encodeURIComponent(String(a?.name || '').trim() || '-');
+  const askOut = { needsName: z.boolean().optional(), pages: z.array(z.any()).optional() };
   server.registerTool('publish_page', {
     title: 'Publish a web page (Hermoso hosts it)',
     description: "Put a web page, or a small static site, live at https://<name>.hermoso.page from files YOU wrote: Hermoso hosts it and never writes it. ONE SITE HOLDS UNLIMITED PAGES: a business keeps all its landing pages on one site as paths (/offer-a, /offer-b), each with its own A/B tests and ad links, and the plan's limit counts SITES, never pages; publish a new site only for another business or address. name: 3-40 lower-case letters, digits and dashes. html becomes index.html, or files [{path, content}] ({path, content, encoding:'base64'} for binary, {path, url} for a file put through upload_file): up to 100 web files (html, css, js, images, fonts, video, pdf), 10 MB each, 25 MB in all, with an index.html. Every publish is a new version with its own preview link (<name>--v<N>). Hermoso adds the brand's Hermoso tag to every HTML file (visits, UTMs, ad click ids, conversions); the page may load and call anything it needs. Forms post wherever their HTML says; to collect a form's sign-ups in the brand's email lead list, mark it data-hermoso-lead (it needs an email field). EVERY PUBLISHED FILE IS PUBLIC: never put API keys or secrets in page files (a browser key like Stripe's pk_ is fine; a secret key is refused); a secret store comes with the later backend pack. live:false saves a preview and leaves the live page alone. Publishing a name the brand already has replaces its files with exactly these; update_page changes a few, get_page reads a file back, list_pages lists them, unpublish_page takes one offline. A site that ships functions/_worker.js gets a backend: a database, accounts, uploads, checkout, realtime and cron, with keys kept by set_site_secret. To run ads to it, use the live URL, or get_page's adDestinations, as the ad's destination link. Free.",
@@ -18174,7 +18187,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Read a hosted page',
     description: "One hosted page: its live and preview URLs, every version, its files, and the leads from its forms by version and A/B variant. file (e.g. index.html, optionally version) returns that file's source as it was sent, with Hermoso's tag and form wiring taken out, to edit and send back with update_page (a form marked data-hermoso-lead sends to the lead list; every file is public, so no secrets). platform (meta, google, tiktok, linkedin, microsoft, reddit, pinterest, snapchat, x, chatgpt) with optional campaign / content returns the page as a UTM-tagged ad destination; adDestinations always lists one per platform. Free.",
     inputSchema: {
-      name: pageName,
+      name: pageNameOpt,
       file: z.string().optional().describe('a file to read, e.g. index.html'),
       version: z.number().optional().describe('with file: the version to read (default the live one)'),
       platform: z.enum(['meta', 'google', 'tiktok', 'linkedin', 'microsoft', 'reddit', 'pinterest', 'snapchat', 'x', 'chatgpt']).optional().describe('the ad platform the destination is for'),
@@ -18183,7 +18196,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     },
     outputSchema: pageOut,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, wrap(async (a) => { const { name, ...rest } = a; const d = await apiGet(`/api/pages/${encodeURIComponent(String(name || ''))}`, rest); return ok(d.note, d); }));
+  }, wrap(async (a) => { const { name, ...rest } = a; const d = await apiGet(`/api/pages/${pageOrAsk({ name })}`, rest); return ok(d.note, d); }));
   server.registerTool('unpublish_page', {
     title: 'Take a hosted page offline',
     description: "Take a hosted page offline: its live address and every preview link answer that it is not published, ads pointing at it included. Without confirm:true nothing changes and you get what it would take down; call again with confirm:true once the user says yes. Its versions are kept: update_page setLive brings it back. Free.",
@@ -18203,10 +18216,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('domain_status', {
     title: 'Check a connected domain',
     description: "Whether a domain connected with connect_domain serves its page yet: waiting for the DNS record (with the record to add), certificate being issued, live, or what went wrong, read from our hosting network. Free.",
-    inputSchema: { name: pageName, hostname: domHost },
-    outputSchema: domOut,
+    inputSchema: { name: z.string().optional().describe('the page name; leave out, and it is the page this address is connected to'), hostname: domHost },
+    outputSchema: { ...domOut, ...askOut },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, wrap(async (a) => { const d = await apiGet(`/api/pages/${encodeURIComponent(String(a.name || ''))}/domains/${encodeURIComponent(String(a.hostname || ''))}`, {}); return ok(d.note, d); }));
+  }, wrap(async (a) => { const d = await apiGet(`/api/pages/${pageOrAsk(a)}/domains/${encodeURIComponent(String(a.hostname || ''))}`, {}); return ok(d.note, d); }));
   server.registerTool('disconnect_domain', {
     title: 'Disconnect a domain from a page',
     description: "Stop a connected domain serving its page; the hermoso.page address keeps working. Without confirm:true nothing changes and you get what it would disconnect; call again with confirm:true once the user says yes. Free.",
@@ -18258,10 +18271,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('export_site', {
     title: 'Download a hosted project as a zip',
     description: "A zip of a hosted project's files (the live version, or version) exactly as the user's AI wrote them, with Hermoso's tag, badge and form wiring taken out: a download link that works for 60 minutes. Secrets, the database, uploads and users are not in it. Billed with the project's hosting (what it stores and sends), paid in advance from the credit balance.",
-    inputSchema: { name: admName, version: z.number().optional().describe('a kept version; default the live one') },
-    outputSchema: admOut,
+    inputSchema: { name: pageNameOpt, version: z.number().optional().describe('a kept version; default the live one') },
+    outputSchema: { ...admOut, ...askOut },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, wrap(async (a) => { const d = await apiGet(`/api/pages/${pg(a)}/export`, a.version != null ? { version: a.version } : {}); return ok(d.note, d); }));
+  }, wrap(async (a) => { const d = await apiGet(`/api/pages/${pageOrAsk(a)}/export`, a.version != null ? { version: a.version } : {}); return ok(d.note, d); }));
   server.registerTool('push_site_to_github', {
     title: 'Push a hosted project to GitHub',
     description: PUSH_SITE_TO_GITHUB_DESC,
@@ -18272,10 +18285,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('site_logs', {
     title: "Read a hosted project's server logs",
     description: "A hosted project's server-code logs (functions/_worker.js): its console output, uncaught errors with their stack, and one line per request with status and time, newest last. hours (default 24, up to 72), level error | warn | request | all, contains (text to match), limit (up to 500). Read-only. Free.",
-    inputSchema: { name: admName, hours: z.number().optional(), level: z.enum(['error', 'warn', 'request', 'all']).optional(), contains: z.string().optional(), limit: z.number().optional() },
-    outputSchema: admOut,
+    inputSchema: { name: pageNameOpt, hours: z.number().optional(), level: z.enum(['error', 'warn', 'request', 'all']).optional(), contains: z.string().optional(), limit: z.number().optional() },
+    outputSchema: { ...admOut, ...askOut },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, wrap(async (a) => { const { name, ...rest } = a; void name; const d = await apiGet(`/api/pages/${pg(a)}/logs`, rest); return ok(d.note, d); }));
+  }, wrap(async (a) => { const { name, ...rest } = a; void name; const d = await apiGet(`/api/pages/${pageOrAsk(a)}/logs`, rest); return ok(d.note, d); }));
   server.registerTool('export_site_db', {
     title: "Export a hosted project's database",
     description: "A hosted project's database (env.DB) as SQL: a download link (60 minutes) and, when it is small, the SQL itself. The database is not changed. The dump is also saved as one of the project's newest 7 snapshots (list_site_db_backups), so each export can push the oldest snapshot out. Billed with the project's hosting (what it stores and sends), paid in advance from the credit balance.",
@@ -18286,10 +18299,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_site_db_backups', {
     title: "List a hosted project's database snapshots",
     description: "A hosted project's database snapshots, newest first: one every day, one before every restore and one per export_site_db, the newest 7 kept; in production D1 Time Travel also covers any minute of the last 30 days. Read-only. Free.",
-    inputSchema: { name: admName },
-    outputSchema: admOut,
+    inputSchema: { name: pageNameOpt },
+    outputSchema: { ...admOut, ...askOut },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, wrap(async (a) => { const d = await apiGet(`/api/pages/${pg(a)}/db/backups`, {}); return ok(d.note, d); }));
+  }, wrap(async (a) => { const d = await apiGet(`/api/pages/${pageOrAsk(a)}/db/backups`, {}); return ok(d.note, d); }));
   server.registerTool('restore_site_db', {
     title: "Restore a hosted project's database",
     description: "Replace a hosted project's whole database with a snapshot (snapshot: an id from list_site_db_backups) or, in production, with how it was at a time in the last 30 days (timestamp, ISO). A snapshot of the database as it is now is taken first, so it can be undone. Files, uploads, secrets and sessions are not touched. Without confirm:true nothing changes; call again with confirm:true once the user says yes. Billed with the project's hosting (what it stores and sends), paid in advance from the credit balance.",
@@ -18314,10 +18327,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_site_users', {
     title: "List a hosted project's users",
     description: "The people signed up on a hosted project through its accounts (/_hermoso/auth): email, id, when, whether disabled, password or Google sign-in. search (part of an email), limit (up to 200), offset. Read-only. Free.",
-    inputSchema: { name: admName, search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() },
-    outputSchema: admOut,
+    inputSchema: { name: pageNameOpt, search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() },
+    outputSchema: { ...admOut, ...askOut },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, wrap(async (a) => { const { name, ...rest } = a; void name; const d = await apiGet(`/api/pages/${pg(a)}/users`, rest); return ok(d.note, d); }));
+  }, wrap(async (a) => { const { name, ...rest } = a; void name; const d = await apiGet(`/api/pages/${pageOrAsk(a)}/users`, rest); return ok(d.note, d); }));
   server.registerTool('update_site_user', {
     title: "Disable, enable or reset a hosted project's user",
     description: "Change one user of a hosted project (user: their id or email). action disable: signed out everywhere and unable to sign in, data kept; enable: undoes it; reset_password: their password stops working, they are signed out, and they are emailed a link to choose a new one (valid 60 minutes). Disable and reset_password need confirm:true after the user says yes; without it nothing changes. Billed with the project's hosting (what it stores and sends), paid in advance from the credit balance.",
@@ -18483,10 +18496,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('audit_page', {
     title: 'SEO audit of a project',
     description: "Check a hosted project's SEO: title, description, headings, alt text, viewport, canonical, Open Graph, JSON-LD, broken links, favicon, llms.txt. Each finding carries the fix to apply with update_page. No fee per call; the files it reads count toward the project's hosting (paid in advance).",
-    inputSchema: { name: pageName, version: z.number().optional() },
-    outputSchema: pOut,
+    inputSchema: { name: pageNameOpt, version: z.number().optional() },
+    outputSchema: { ...pOut, ...askOut, pages: z.union([z.number(), z.array(z.any())]).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, wrap(async (a) => { const { name, ...rest } = a; const d = await apiGet(`/api/pages/${encodeURIComponent(String(name || ''))}/seo-audit`, rest); return ok(d.note, d); }));
+  }, wrap(async (a) => { const { name, ...rest } = a; const d = await apiGet(`/api/pages/${pageOrAsk({ name })}/seo-audit`, rest); return ok(d.note, d); }));
   server.registerTool('connect_page_to_search_console', {
     title: 'Put a project on Google Search Console',
     description: "Add a hosted project to the connected Google Search Console, serve its verification file (verificationFile: the google....html name Search Console shows under Ownership verification), and once verified submit the sitemap and read coverage and top searches. Free.",
@@ -30097,16 +30110,19 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       provider: z.enum(['drive', 'onedrive']).describe('which cloud — `drive` is Google Drive, `onedrive` is Microsoft OneDrive'),
       folderId: z.string().optional().describe('the folder to import, from list_drive_files / list_onedrive_files (onlyFolders:true). Omit for the root of the drive.'),
-      limit: z.number().optional().describe('how many files to bring across in this call (default 10, max 25). Anything over the limit is listed as skipped so you know what is left.'),
+      limit: z.number().optional().describe('how many files to bring across in this call (default 10, max 100; more than 25 are copied in the background and answered with a jobId). Files are taken in name order, not newest first. Anything over the limit is listed as skipped so you know what is left.'),
+      offset: z.number().optional().describe('start after this many files (they are read by name): the nextOffset of the previous call'),
     },
     outputSchema: {
       imported: z.array(z.object({ name: z.string().optional(), url: z.string().optional(), kind: z.string().optional(), bytes: z.number().optional() })).optional(),
       skipped: z.array(z.object({ name: z.string().optional(), why: z.string().optional() })).optional(),
+      jobId: z.string().optional().describe('a background import: get_job lists every file once it is done'), queued: z.number().optional(), nextOffset: z.number().optional().describe('more files are left: pass this as offset'),
       note: z.string().optional(),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
-    const d = await apiPost('/api/library/import', { provider: a.provider, folderId: a.folderId || '', limit: a.limit });
+    const d = await apiPost('/api/library/import', { provider: a.provider, folderId: a.folderId || '', limit: a.limit, ...(a.offset ? { offset: a.offset } : {}) });
+    if (d.jobId) return ok(`${d.note} [job ${d.jobId}] Call get_job with that id until it is done; its reply lists every file.${(d.skipped || []).length ? `\nNot part of it:\n${d.skipped.map((x) => `  • ${x.name}: ${x.why}`).join('\n')}` : ''}`, d);
     const imported = d.imported || [], skipped = d.skipped || [];
     let unlisted = '';
     if (imported.length) try {
@@ -30124,7 +30140,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       ...imported.map((x) => `  • ${x.name || x.url} → ${x.url}`),
       ...(skipped.length ? ['', `Skipped ${skipped.length}:`, ...skipped.map((x) => `  • ${x.name}: ${x.why}`)] : []),
     ];
-    return ok(lines.join('\n'), { imported, skipped });
+    return ok(lines.join('\n') + (d.nextOffset ? `\nMore files are in this folder: offset ${d.nextOffset} brings the next ones.` : /The rest of this folder is past/.test(d.note || '') ? `\n${d.note.slice(d.note.indexOf('The rest of this folder'))}` : ''), { imported, skipped, ...(d.nextOffset ? { nextOffset: d.nextOffset } : {}) });
   }));
 
   server.registerTool('list_drive_files', {
@@ -32594,6 +32610,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       const line = hostRendersWidgets() ? `${text}\n${JSON.stringify({ id: j.id, type: j.type, status: j.status, posts: (res.posts || []).map((p) => ({ id: p.id, at: p.at, channels: p.channels, message: p.message, media: p.media, kind: p.kind })), ...(j.week ? { week: j.week } : {}) })}` : wireText;
       return ok(`${line}\n${res.text}`, { ...j, url });
     }
+    if (j.type === 'cloudimport' && j.status === 'done' && res?.text) return ok(`${wireText}\n${res.text}`, { ...j, url });
     if (j.status === 'done' && res?.video && res?.review) {
       const out = await okVideo(`${wireText}${noteLine}${seamsText(res)}${timelineReviewText(res.review)}`, { ...j, url });
       const sheet = res.review?.seamSheets?.[0]?.url ? await imageBlock(abs(res.review.seamSheets[0].url)) : null;

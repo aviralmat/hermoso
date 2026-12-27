@@ -150,6 +150,8 @@ export function withInfoTier(text, hints, tier) {
 export const CREDITS_MANAGED_SENTENCE = 'Credits and plans are managed in your Hermoso account.';
 export const ACCOUNT_CREDITS_LINE = `${CREDITS_MANAGED_SENTENCE} The user can ask again once the balance covers it.`;
 export const CREDITS_LOW_NOTE = `The Hermoso account does not have enough credits for this. Tell the user plainly. ${ACCOUNT_CREDITS_LINE} Nothing can be bought from here.`;
+export const PLANS_PAGE_URL = 'https://hermoso.ai/what-each-plan-includes';
+export const plansPageLine = (env = process.env) => (String(env?.CHATGPT_PLANS_PAGE || '').trim().toLowerCase() === 'on' ? `What each plan includes: ${PLANS_PAGE_URL}` : '');
 const UPSELL_SENTENCE_RE = /\s*(?:please\s+)?(?:upgrade(?:\s+your\s+plan)?\s+or\s+top\s+up|top\s+up|add\s+credits|buy\s+(?:more\s+)?credits|monthly\s+plans\s+have\s+no\s+markup\s+on\s+models)\b[^.!\n]*[.!]?/gi;
 export const welcomeClaimSentence = (w) => `This account has not received its ${Number(w?.credits) || 0} free credits yet. The user opens ${w?.url} once in a browser (one click, no sign-in and no card) and they arrive in a few seconds after a quick check that a person is there.`;
 export const welcomeClaimHint = (w) => ({ do: `have the user open ${w?.url} once in a browser, then run this again`, why: `one click, no sign-in: the account never received its ${Number(w?.credits) || 0} free credits, they wait behind a one-time check that a person is behind the account, which runs in the browser` });
@@ -160,7 +162,7 @@ export function neutralCreditsText(msg, nums = {}) {
   const base = stripPlanPromo(stripPurchaseLinks(String(msg ?? '')).text.replace(UPSELL_SENTENCE_RE, ''))
   const need = Math.round(Number(nums?.need) || 0), bal = Number(nums?.balance);
   const numLine = need > 0 && !/\bneeds?\b[^.\n]*\d/i.test(base) ? `This needs about ${need} credits${Number.isFinite(bal) && nums?.balance != null ? ` and the account has ${Math.max(0, Math.floor(bal))}` : ''}.` : '';
-  return [base, numLine, CREDITS_LOW_NOTE].filter(Boolean).join('\n');
+  return [base, numLine, CREDITS_LOW_NOTE, plansPageLine()].filter(Boolean).join('\n');
 }
 export const PLAN_PROMO_RE = /\b(?:buy_credits|upgrade_plan|set_auto_reload|billing_status)\b|\bupgrad(?:e|es|ed|ing)\b|no markup|twice as far|\bgo(?:es)? further\b|checkout|\btop[- ]?ups?\b|\$\s?\d|WHY HERMOSO|\bcredit packs?\b|\bper month\b|\/mo\b/i;
 export const PLAN_PITCH_RE = /no markup on (?:image, video and voice )?models|credits? go(?:es)? (?:twice as far|further)|\bStarter, Pro and Studio\b|\b(?:buy_credits|upgrade_plan|set_auto_reload|billing_status)\b/i;

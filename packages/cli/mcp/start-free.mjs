@@ -29,6 +29,8 @@ export function startFreeLine(billing = {}, rewards = {}) {
   return `Start free, no card: ${fmt(atSignup)} credits at signup, up to ${fmt(total)} as you set up.${noMarkupPlanNames(billing).length ? ' No markup on models.' : ''}`;
 }
 
-export const FREE_PLAN_SENTENCE = 'The Free plan includes posting, scheduling, Autopilot, inbox AI and website hosting for its first 30 days. A monthly plan keeps them running after that and adds monthly credits with no markup on models. Credit packs keep working for making content.';
+export const FREE_PLAN_INCLUDES = 'The Free plan includes posting, scheduling, Autopilot, inbox AI and website hosting for its first 30 days. A monthly plan keeps them running after that and adds monthly credits with no markup on models.';
+export const PACKS_KEEP_WORKING = 'Credit packs keep working for making content.';
+export const FREE_PLAN_SENTENCE = `${FREE_PLAN_INCLUDES} ${PACKS_KEEP_WORKING}`;
 
 export const START_FREE_LINE = 'Start free, no card: 30 credits at signup, up to 165 as you set up. No markup on models.';
