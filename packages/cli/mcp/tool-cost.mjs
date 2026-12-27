@@ -50,6 +50,9 @@ export const PRICE_KEYS = Object.freeze(['editCredits', 'reframeCredits', 'upsca
   'clipCredits', 'subtitleCredits', 'explainCredits', 'editVideoCredits', 'postEditCredits', 'avatarCreditsPerSecond',
   'imageUpscaleCredits', 'bgRemoveCredits', 'stemMinCredits', 'anglesCredits', 'vectorizeCredits']);
 
+const _usualMap = (m) => Object.fromEntries(Object.entries(m && typeof m === 'object' ? m : {}).filter(([, u]) => _pos(u?.from) != null && _pos(u?.to) != null && u.to >= u.from)
+  .map(([k, u]) => [k, { from: u.from, to: u.to, more: typeof u.more === 'string' ? u.more : '' }]));
+
 export function priceDigestFrom(status) {
   if (!status || typeof status !== 'object') return null;
   const o = status.options || {};
@@ -66,6 +69,7 @@ export function priceDigestFrom(status) {
     meteredFrom: _pos(tp.meteredFloor),
     researchFrom: _pos(tp.researchLookup),
     model3dFrom: _min(Object.values(status.model3dCredits || {})),
+    usual: _usualMap(status.toolUsualCredits),
     singingFrom: _span([{ credits: status.singingAd?.credits }])?.[0] ?? null,
   };
 }
@@ -105,6 +109,8 @@ export function toolPriceText(name, cls, digest) {
   if (cls === 'free') return 'free';
   if (cls === 'percall') return 'per call at X’s rate (hermoso_credits xCost)';
   const d = digest || null;
+  const u = d?.usual?.[String(name || '')];
+  if (u) return `usually ${_n(u.from)} to ${_cr(u.to)}`;
   if (cls === 'research') return d?.researchFrom ? `from ${_cr(d.researchFrom)}` : PRICE_UNKNOWN;
   const spec = TOOL_PRICE_SPECS[String(name || '')];
   if (spec && d) {

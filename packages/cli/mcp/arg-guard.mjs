@@ -155,6 +155,24 @@ export function priceOnlyMissing(schema, args) {
 }
 export const priceOnlyArgs = (tool, missing) => Object.defineProperty({ get_cost: true }, UNKNOWN_ARGS_REFUSED_SYM, { value: { priceOnly: missing, tool }, enumerable: false });
 
+const TRIAL_FLAGS = ['dryRun', 'dry_run', 'validateOnly', 'previewOnly'];
+const TRIAL_ALSO = Object.freeze({
+  schedule_post: { say: 'a time (`at`, or `useQueue: true`) and the post itself (`message`, `imageUrl` or `videoUrl`)', eg: () => ({ at: `${new Date(Date.now() + 86400000).toISOString().slice(0, 10)}T10:00`, message: 'Hello' }) },
+});
+export function trialOnlyText(tool, schema, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || typeof schema?.safeParse !== 'function') return '';
+  const sent = Object.keys(args).filter((k) => args[k] != null && k !== 'context'), named = namedArgKeys(schema);
+  if (!sent.length || !sent.every((k) => TRIAL_FLAGS.includes(k) && args[k] === true && named.includes(k))) return '';
+  const issues = schema.safeParse(args).error?.issues || [];
+  if (!issues.length || !issues.every((i) => i.path?.length === 1 && args[i.path[0]] == null)) return '';
+  const said = missingArgsText(tool, schema, args, issues).text, needs = /did not run: it needs ([\s\S]*?)\.(?: Example: |$)/.exec(said)?.[1];
+  if (!needs) return '';
+  const also = Object.prototype.hasOwnProperty.call(TRIAL_ALSO, tool) ? TRIAL_ALSO[tool] : null;
+  const eg = { ..._sampleObject(schema, issues.map((i) => i.path)), ...(also ? also.eg() : {}), ...Object.fromEntries(sent.map((k) => [k, true])) };
+  return `Nothing to try yet, so nothing ran. With \`${sent[0]}: true\`, also send ${needs}${also ? `, ${also.say}` : ''}. Example: ${tool}(${JSON.stringify(eg)}).`;
+}
+export const trialOnlyArgs = (text) => Object.defineProperty({}, UNKNOWN_ARGS_REFUSED_SYM, { value: { trialOnly: text }, enumerable: false });
+
 const _def = (x) => x?._zod?.def || x?._def || {};
 const _WRAPS = new Set(['optional', 'nullable', 'default', 'prefault', 'catch', 'readonly', 'nonoptional']);
 const _bare = (x) => { for (let i = 0; i < 12; i++) { const d = _def(x); if (_WRAPS.has(d.type)) x = d.innerType; else if (d.type === 'pipe') x = _def(d.in).type === 'transform' ? d.out : d.in; else if (d.type === 'lazy') x = d.getter(); else break; } return x; };
@@ -277,7 +295,12 @@ export function otherNameRenames(tool, declared, args) {
   if (TT_COMMENT_TOOLS.includes(t)) read('videoId', declared.includes('commentId') ? TT_POST_WORDS : [...TT_POST_WORDS, 'id'], 'tiktok_post', (v) => !!tiktokPostIdOf(v));
   return out;
 }
+export const RETIRED_ARGS = Object.freeze({
+  update_settings: Object.freeze({ xSpendingLimitUsd: 'xSpendingLimitUsd is no longer needed: X has no spending limit of its own any more. X uses credits, and the auto-reload limit covers it.' }),
+});
+export const retiredArgs = (tool, declared, args) => (args && typeof args === 'object' && !Array.isArray(args) && Array.isArray(declared) ? Object.entries(RETIRED_ARGS[String(tool || '')] || {}).filter(([from]) => Object.prototype.hasOwnProperty.call(args, from) && !declared.includes(from)).map(([from, said]) => ({ from, said })) : []);
 export function argRenames(tool, declared, args) {
+  const gone = retiredArgs(tool, declared, args); if (gone.length) return gone;
   const posts = postArgRenames(tool, declared, args); if (posts.length) return posts;
   const other = otherNameRenames(tool, declared, args); if (other.length) return other;
   const map = ARG_RENAMES[String(tool || '')];
@@ -300,16 +323,43 @@ export function certainRename(declared, schema, args) {
   const sure = same.length ? same.length === 1 && same[0] === to : to === 'id' && /(?:_id|[a-z0-9]I[dD])$/.test(from) && !declared.some((d) => d !== 'id' && /id$/i.test(d));
   return sure && schema.safeParse(applyArgRenames(args, [{ from, to }])).success ? [{ from, to }] : [];
 }
+const PLAIN_NUMBER = /^\s*-?(?:0|[1-9]\d{0,11})(?:\.\d{1,9})?\s*$/;
+const STAYS_STRICT = /^(ids?|parent|amounts?|prices?|pricing|costs?|budgets?|bids?|spend|spending|credits?|cents|micros?|usd|money|values?|payouts?|paywall|roas|cpa|cpc|cpm|ctr|revenue|pool|fee|charge|subtotal|total|margins?|percent|percentage|commission|economics|actions?|multiplier|modifier|adjust|adjustments?|goals?|raise|raises|bonus|sales?|quantity|confirm|expected|expect|minimum|off|threshold|reload|brackets|metadata|status|target|impression|share|version|revision|cap|tags|fields|locales|industry)$/;
+const SAYS_MONEY_OR_ID = /[$€£]|\b(?:ids?|usd|currency|money|dollars?|cents|micros?|budget|bids?|spend(?:ing)?|credits?|prices?|priced|costs?|payout|minor units?)\b/i;
+const _nameWords = (k) => String(k).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
+const _aboutAt = (schema, path) => {
+  let at = [schema]; const said = [];
+  for (const p of path) {
+    at = at.flatMap((x) => { const d = _def(_bare(x)); return d.type === 'union' ? d.options : [x]; }).map((x) => { const d = _def(_bare(x)); return d.type === 'object' ? d.shape?.[p] : d.type === 'array' ? d.element : d.type === 'record' ? d.valueType : null; }).filter(Boolean);
+    said.push(...at.map(_about));
+  }
+  return said.join(' ');
+};
+const _hasNumberText = (v, depth = 0) => (typeof v === 'string' ? v.length <= 24 && PLAIN_NUMBER.test(v) : !!v && typeof v === 'object' && depth < 8 && Object.values(v).some((x) => _hasNumberText(x, depth + 1)));
+const _setAt = (o, path, v) => { if (!path.length) return v; const [k, ...rest] = path, c = Array.isArray(o) ? [...o] : { ...o }; c[k] = _setAt(o[k], rest, v); return c; };
+export function numbersFromText(schema, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || typeof schema?.safeParse !== 'function' || !_hasNumberText(args)) return args;
+  let out = args;
+  for (const i of schema.safeParse(args).error?.issues || []) {
+    if (i.code !== 'invalid_type' || !/^(?:number|int)$/.test(String(i.expected)) || !i.path?.length) continue;
+    const v = i.path.reduce((o, k) => (o == null ? o : o[k]), args);
+    if (typeof v !== 'string' || !PLAIN_NUMBER.test(v)) continue;
+    if (i.path.some((k) => typeof k === 'string' && _nameWords(k).some((w) => STAYS_STRICT.test(w))) || SAYS_MONEY_OR_ID.test(_aboutAt(schema, i.path))) continue;
+    out = _setAt(out, i.path, Number(v));
+  }
+  return out;
+}
 export function applyArgRenames(args, renames = []) {
   if (!renames.length) return args;
   const c = { ...args };
-  for (const { from, to, as } of renames) { c[to] = as === 'platforms' ? (/^\s*all\s*$/i.test(c[from]) ? undefined : [c[from]]) : as === 'list' ? [c[from]] : as === 'one' ? c[from][0] : as === 'tiktok_post' ? tiktokPostIdOf(c[from]) : c[from]; delete c[from]; }
+  for (const { from, to, as } of renames) { if (to) c[to] = as === 'platforms' ? (/^\s*all\s*$/i.test(c[from]) ? undefined : [c[from]]) : as === 'list' ? [c[from]] : as === 'one' ? c[from][0] : as === 'tiktok_post' ? tiktokPostIdOf(c[from]) : c[from]; delete c[from]; }
   return c;
 }
 export const RENAMED_ARGS_SYM = Symbol.for('hermoso.renamedArgs');
 export function renamedArgsNote(tool, renames = []) {
   if (!renames.length) return '';
-  return `Read ${renames.map((r) => `\`${r.from}\` as \`${r.to}\``).join(', ')} (${tool || 'this tool'} names ${renames.length > 1 ? 'them' : 'it'} that way).`;
+  const said = renames.filter((r) => r.said).map((r) => r.said).join(' '), read = renames.filter((r) => !r.said); if (!read.length) return said;
+  return `${said ? `${said} ` : ''}Read ${read.map((r) => `\`${r.from}\` as \`${r.to}\``).join(', ')} (${tool || 'this tool'} names ${read.length > 1 ? 'them' : 'it'} that way).`;
 }
 
 export const BRAND_ARG_KEYS = Object.freeze(['brand', 'brandId', 'brand_id']);
