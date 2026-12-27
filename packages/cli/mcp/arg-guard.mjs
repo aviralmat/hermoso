@@ -255,8 +255,31 @@ export function settleCallArgs(tool, args) {
   let v; try { v = JSON.parse(args[key]); } catch { return args; }
   return v && typeof v === 'object' && !Array.isArray(v) ? { ...args, [key]: v } : args;
 }
+const SUBJECT_WORDS = ['topic', 'query', 'q', 'keyword', 'keywords', 'search', 'searchTerm', 'search_term', 'term', 'subject', 'hashtag', 'niche'];
+const REPLY_WORDS = [...POST_WORDS, 'reply', 'replyText', 'reply_text'], TT_POST_WORDS = ['itemId', 'item_id', 'video_id', 'postId', 'post_id', 'url', 'link', 'videoUrl', 'video_url'];
+const SUBJECT_OF = Object.freeze({ search_posts: 'topic', find_creators: 'niche', search_tiktok: 'query', search_instagram: 'query', search_youtube: 'query', search_reddit: 'query', search_threads: 'query' });
+const TT_COMMENT_TOOLS = Object.freeze(['list_tiktok_comments', 'list_tiktok_comment_replies', 'comment_on_tiktok_video', 'reply_to_tiktok_comment', 'moderate_tiktok_comment']);
+export const tiktokPostIdOf = (v) => { const t = String(typeof v === 'number' ? '' : v ?? '').trim(); return /^\d{8,25}$/.test(t) ? t : (/^(?:https?:\/\/)?(?:[a-z]+\.)?tiktok\.com\/[^?#]*\/(?:video|photo)\/(\d{8,25})(?:[/?#]|$)/i.exec(t)?.[1] || ''); };
+export function otherNameRenames(tool, declared, args) {
+  const t = String(tool || '');
+  if (!Array.isArray(declared) || !args || typeof args !== 'object' || Array.isArray(args)) return [];
+  const has = (k) => Object.prototype.hasOwnProperty.call(args, k), out = [];
+  const read = (to, words, as, fits = (v) => typeof v === 'string' && v.trim()) => {
+    if (!to || !declared.includes(to) || has(to)) return;
+    const from = words.filter((k) => k !== to && has(k) && !declared.includes(k));
+    if (from.length === 1 && fits(args[from[0]])) out.push({ from: from[0], to, ...(as ? { as } : {}) });
+  };
+  if (Object.hasOwn(SUBJECT_OF, t)) { read(SUBJECT_OF[t], SUBJECT_WORDS); read('platforms', ['platform'], 'platforms'); }
+  if (/^(reply_to_|comment_on_)/.test(t)) {
+    read(['message', 'text', 'body', 'comment'].find((k) => declared.includes(k)), t.startsWith('comment_on_') ? [...REPLY_WORDS, 'comment'] : REPLY_WORDS);
+    read('commentId', ['comment_id']);
+  }
+  if (TT_COMMENT_TOOLS.includes(t)) read('videoId', declared.includes('commentId') ? TT_POST_WORDS : [...TT_POST_WORDS, 'id'], 'tiktok_post', (v) => !!tiktokPostIdOf(v));
+  return out;
+}
 export function argRenames(tool, declared, args) {
   const posts = postArgRenames(tool, declared, args); if (posts.length) return posts;
+  const other = otherNameRenames(tool, declared, args); if (other.length) return other;
   const map = ARG_RENAMES[String(tool || '')];
   if (!map || !Array.isArray(declared) || !args || typeof args !== 'object' || Array.isArray(args)) return [];
   const out = [];
@@ -270,7 +293,7 @@ export function argRenames(tool, declared, args) {
 export function applyArgRenames(args, renames = []) {
   if (!renames.length) return args;
   const c = { ...args };
-  for (const { from, to, as } of renames) { c[to] = as === 'list' ? [c[from]] : as === 'one' ? c[from][0] : c[from]; delete c[from]; }
+  for (const { from, to, as } of renames) { c[to] = as === 'platforms' ? (/^\s*all\s*$/i.test(c[from]) ? undefined : [c[from]]) : as === 'list' ? [c[from]] : as === 'one' ? c[from][0] : as === 'tiktok_post' ? tiktokPostIdOf(c[from]) : c[from]; delete c[from]; }
   return c;
 }
 export const RENAMED_ARGS_SYM = Symbol.for('hermoso.renamedArgs');
