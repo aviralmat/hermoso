@@ -1,8 +1,8 @@
 
 export const ACCOUNT_KINDS = Object.freeze({
-  meta: { arg: 'adAccountId', noun: 'Meta ad account', path: '/api/meta/account-pick' },
-  merchant: { arg: 'merchantCenterId', noun: 'Merchant Center account', path: '/api/merchant/account-pick' },
-  ga: { arg: 'property', noun: 'Google Analytics property', plural: 'Google Analytics properties', path: '/api/analytics/account-pick' },
+  meta: { arg: 'adAccountId', noun: 'Meta ad account', find: "list_connector_accounts({provider:'meta'}) lists them all", path: '/api/meta/account-pick' },
+  merchant: { arg: 'merchantCenterId', noun: 'Merchant Center account', find: "list_merchant_accounts({search:'part of the name'}) finds the others", path: '/api/merchant/account-pick' },
+  ga: { arg: 'property', noun: 'Google Analytics property', plural: 'Google Analytics properties', find: 'list_analytics_properties lists them all', path: '/api/analytics/account-pick' },
 });
 const of = (kind, names) => names.map((n) => [n, kind]);
 export const ACCOUNT_PICK_TOOLS = Object.freeze(Object.fromEntries([
@@ -23,11 +23,19 @@ export function accountMissing(tool, args) {
   return tool === 'check_ad_account_health' && p && p !== 'meta' ? null : kind;
 }
 export const ACCOUNT_ARG_WORDS = 'Leave out to use the only one; with several, the answer lists them';
+export const PICK_SHOWN = 50, FIND_SHOWN = 100;
+export function findAccounts(rows, search) {
+  const q = String(search || '').trim().toLowerCase();
+  const hit = q ? rows.filter((a) => `${a.name || ''} ${a.accountId}`.toLowerCase().includes(q)) : rows;
+  return { accounts: hit.slice(0, FIND_SHOWN), matched: hit.length, total: rows.length };
+}
+export const findNote = (d, search) => (d.accounts.length < d.matched ? `Showing ${d.accounts.length} of ${d.matched}${search ? ` matching "${search}"` : ''}. Pass search with part of the name or id to find another.` : '');
 export function chooseAccount(kind, accounts) {
-  const { arg, noun, plural } = ACCOUNT_KINDS[kind];
+  const { arg, noun, plural, find } = ACCOUNT_KINDS[kind];
   const rows = (accounts || []).filter((a) => a?.id).map((a) => ({ id: String(a.id), name: String(a.name || '') }));
   if (!rows.length) return null;
   if (rows.length === 1) return { arg, id: rows[0].id };
-  return { ok: true, needsAccount: true, arg, accounts: rows, costCredits: 0,
-    note: `This brand has ${rows.length} ${plural || `${noun}s`}. Call this again with ${arg} set to the one you mean:\n${rows.map((r) => `• ${r.name ? `${r.name}: ` : ''}${r.id}`).join('\n')}` };
+  const shown = rows.slice(0, PICK_SHOWN), more = rows.length > shown.length ? `\nThese are the first ${shown.length}. ${find}.` : '';
+  return { ok: true, needsAccount: true, arg, accounts: shown, total: rows.length, costCredits: 0,
+    note: `This brand has ${rows.length} ${plural || `${noun}s`}. Call this again with ${arg} set to the one you mean:\n${shown.map((r) => `• ${r.name ? `${r.name}: ` : ''}${r.id}`).join('\n')}${more}` };
 }

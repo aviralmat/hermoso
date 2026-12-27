@@ -16,7 +16,7 @@ import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { wellFormedValue, wellFormedString } from './well-formed.mjs';
 import { makeRepeatMemo, repeatRefusalKey, repeatRefusalText, isMemoRefusal, makeFinalMemo, finalRefusalOf, finalRefusalText, finalRefusalNote, makeWaitMemo, waitRefusalOf, waitRefusalText, balanceStamp } from './repeat-refusal.mjs';
 import { BRAND_REPLACE_CODE, brandHost, brandLabel, brandReplaceRefusal, namesReplacedBrand, replacesDifferentBrand } from './brand-replace.mjs';
-import { accountMissing, accountArgOf, ACCOUNT_KINDS, ACCOUNT_ARG_WORDS } from './account-pick.mjs';
+import { accountMissing, accountArgOf, ACCOUNT_KINDS, ACCOUNT_ARG_WORDS, findNote } from './account-pick.mjs';
 import { settleActionWord } from './action-words.mjs';
 import { argsRefusedText, missingArgsText, CALL_BRAND_TOOLS, CONTEXT_SYM, UNKNOWN_ARGS_SYM, UNKNOWN_ARGS_DETAIL_SYM, UNKNOWN_ARGS_REFUSED_SYM, argGuardMode, argGuardRefuses, productInstead, declaredArgKeys, didYouMean, unknownArgs, unknownArgsNote, unknownArgsDetail, argRenames, settleAccountsArg, settleCallArgs, CALL_ARGS_SHAPE, applyArgRenames, RENAMED_ARGS_SYM, renamedArgsNote, callBrandPlan, brandArgIsProfile, CALL_BRAND_SYM, askedOnly, unheardNotForReal, namedArgKeys, notForRealNote, notForRealData, asksPrice, priceOnlyMissing, priceOnlyArgs } from './arg-guard.mjs';
 import { MOTION_STYLE_IDS, motionStyleMenu } from './motion-styles.mjs';
@@ -13634,14 +13634,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_merchant_accounts', {
     title: 'List Merchant Center accounts',
     description: "List the Google Merchant Center accounts this brand's connected Google account can reach. EVERY other Merchant tool needs the merchantCenterId this returns, and an agency often has several, so never guess one — ask the user which store. Read-only and free. If it is refused, the Merchant Center permission has not been granted yet; that is not a broken connection and reconnecting will not change it.",
-    inputSchema: {},
-    outputSchema: { accounts: z.array(z.any()).optional() },
+    inputSchema: { search: z.string().optional().describe('part of a name or id, for a login with many accounts') },
+    outputSchema: { accounts: z.array(z.any()).optional(), matched: z.number().optional(), total: z.number().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, wrap(async () => {
-    const d = await apiGet('/api/merchant/accounts');
+  }, wrap(async (a) => {
+    const d = await apiGet('/api/merchant/accounts', a.search ? { search: a.search } : {});
     const rows = d?.accounts || [];
-    return ok(rows.length ? rows.map(a => `${a.name || '(unnamed)'} — ${a.accountId}`).join('\n')
-      : 'This Google account can reach no Merchant Center accounts.', d);
+    return ok(rows.length ? [rows.map(r => `${r.name || '(unnamed)'} — ${r.accountId}`).join('\n'), findNote(d, a.search)].filter(Boolean).join('\n')
+      : d?.total ? `None of the ${d.total} Merchant Center accounts matches "${a.search}".` : 'This Google account can reach no Merchant Center accounts.', d);
   }));
   server.registerTool('list_merchant_products', {
     title: 'List Merchant Center products',
@@ -36805,7 +36805,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('reangle_video', {
     title: 'Re-shoot a video from new camera angles',
-    description: "RE-SHOOT an existing video from a NEW CAMERA ANGLE, keeping who and what is in it, the set, the action, the timing and the colour grade. WHICH ANGLES: a clip with a PERSON in it is NOT offered yet (not certified; refused by name, free). A PRODUCT or SCENE clip with no person takes ONLY right_profile, its still drawn from a 3D LAYOUT of the shot, each take started FROM the picked still; a left profile, 3/4 or top of it is NOT offered yet (not certified) and is refused by name, free, like any other angle, as is a product shot against a near-black void background. Split at hard cuts, each beat re-shot alone. STEP 1 (video + angles + takes 1-4, default 2): a STILL of the new camera per beat and angle, CHECKED (the angle shown, the product upright, the label right) and redrawn if it fails; one that never passes says why. LOOK (get_job) and PICK one per beat; a still on the source's viewpoint has not moved. STEP 2 (stills = the picked still's job id per beat and angle): the takes at 720p, each opening on its still; pick the best per beat by looking (get_job, video_frames). STEP 3 (winners = the job id of the picked take for each beat): delivers each pick AS ITSELF at 1080p (upscaled, not re-rendered), joined over the source's sound. autoPick:true on step 1 skips the still pick. dryRun:true on any step returns the plan and the exact credits, nothing rendered or charged: ALWAYS dryRun first and tell the user the prices. A real face is often refused by the video model, free, with choices. Results land in the Library.",
+    description: "RE-SHOOT an existing video from a NEW CAMERA ANGLE, keeping who and what is in it, the set, the action, the timing and the colour grade. WHICH ANGLES: it re-shoots a PRODUCT or SCENE clip with no person in it from the RIGHT PROFILE (right_profile), its still drawn from a 3D LAYOUT of the shot, each take started FROM the picked still. Other angles, a clip with a person in it, and a product shot against a near-black void background: not available (refused by name, free). Split at hard cuts, each beat re-shot alone. STEP 1 (video + angles + takes 1-4, default 2): a STILL of the new camera per beat and angle, CHECKED (the angle shown, the product upright, the label right) and redrawn if it fails; one that never passes says why. LOOK (get_job) and PICK one per beat; a still on the source's viewpoint has not moved. STEP 2 (stills = the picked still's job id per beat and angle): the takes at 720p, each opening on its still; pick the best per beat by looking (get_job, video_frames). STEP 3 (winners = the job id of the picked take for each beat): delivers each pick AS ITSELF at 1080p (upscaled, not re-rendered), joined over the source's sound. autoPick:true on step 1 skips the still pick. dryRun:true on any step returns the plan and the exact credits, nothing rendered or charged: ALWAYS dryRun first and tell the user the prices. A real face is often refused by the video model, free, with choices. Results land in the Library.",
     inputSchema: {
       video: z.string().optional().describe('the clip to re-shoot (step 1): a render or Library URL, an upload_file URL or a direct video link, up to 60 s'),
       angles: z.array(z.string()).optional().describe("step 1: the camera angle; a product or scene clip with no person takes only right_profile (other angles and clips with a person are refused by name, free)"),
