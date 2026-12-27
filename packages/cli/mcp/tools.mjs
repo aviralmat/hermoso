@@ -18,7 +18,7 @@ import { makeRepeatMemo, repeatRefusalKey, repeatRefusalText, isMemoRefusal, mak
 import { BRAND_REPLACE_CODE, brandHost, brandLabel, brandReplaceRefusal, namesReplacedBrand, replacesDifferentBrand } from './brand-replace.mjs';
 import { accountMissing, accountArgOf, ACCOUNT_KINDS, ACCOUNT_ARG_WORDS, findNote } from './account-pick.mjs';
 import { settleActionWord } from './action-words.mjs';
-import { argsRefusedText, missingArgsText, CALL_BRAND_TOOLS, CONTEXT_SYM, UNKNOWN_ARGS_SYM, UNKNOWN_ARGS_DETAIL_SYM, UNKNOWN_ARGS_REFUSED_SYM, argGuardMode, argGuardRefuses, productInstead, declaredArgKeys, didYouMean, unknownArgs, unknownArgsNote, unknownArgsDetail, argRenames, settleAccountsArg, settleCallArgs, CALL_ARGS_SHAPE, applyArgRenames, RENAMED_ARGS_SYM, renamedArgsNote, callBrandPlan, brandArgIsProfile, CALL_BRAND_SYM, askedOnly, unheardNotForReal, namedArgKeys, notForRealNote, notForRealData, asksPrice, priceOnlyMissing, priceOnlyArgs } from './arg-guard.mjs';
+import { NO_ARG_ANSWERS, NOT_GIVEN, fillNoArg, argsRefusedText, missingArgsText, CALL_BRAND_TOOLS, CONTEXT_SYM, UNKNOWN_ARGS_SYM, UNKNOWN_ARGS_DETAIL_SYM, UNKNOWN_ARGS_REFUSED_SYM, argGuardMode, argGuardRefuses, productInstead, declaredArgKeys, didYouMean, unknownArgs, unknownArgsNote, unknownArgsDetail, argRenames, certainRename, settleAccountsArg, settleCallArgs, CALL_ARGS_SHAPE, applyArgRenames, RENAMED_ARGS_SYM, renamedArgsNote, callBrandPlan, brandArgIsProfile, CALL_BRAND_SYM, askedOnly, unheardNotForReal, namedArgKeys, notForRealNote, notForRealData, asksPrice, priceOnlyMissing, priceOnlyArgs } from './arg-guard.mjs';
 import { MOTION_STYLE_IDS, motionStyleMenu } from './motion-styles.mjs';
 import { MULTI_ACCOUNT_CHANNELS, accountScopedTool, ACCOUNT_ARG_TEXT, EMAIL_DARK_TOOLS, FOOTAGE_TWIN_DARK_TOOLS } from './roster-scope.mjs';
 import { connForSurface, toolHeldBackByConnectors as heldBackByConnectorsOf, toolProvider as providerOf, toolUnoffered, toolWithheldByServer as withheldByServerOf, toolHeldForNoShopifyStore as heldForNoShopifyStoreOf, SHOPIFY_STORE_NOTE, metaAlternativeNote as metaAlternativeNoteOf } from './roster-scope.mjs';
@@ -56,7 +56,7 @@ import { sameBrandName, isNoProduct, productLinkIn, flaggedPhotoNotes, asksNoTex
 import { findClientLocalMedia, clientLocalMediaError, MEDIA_PARAM_NOTE } from './media-ref.mjs';
 import { existsSync as localFileExists } from 'node:fs';
 import { dataUriPayload } from './upload-payload.mjs';
-import { parseBrandFonts, parseBrandPalette, describeBrandFonts, colorRolesForPalette, PALETTE_MAX } from './brand-look.mjs';
+import { parseBrandFonts, parseBrandPalette, parseBrandPhone, describeBrandFonts, colorRolesForPalette, PALETTE_MAX } from './brand-look.mjs';
 import { joinQueuedImageNote } from './queued-image-note.mjs';
 import { CHATGPT_ROSTER_FAMILIES, CHATGPT_ROSTER_LEFT_OUT, CHATGPT_ROSTER_DEMOTED } from './chatgpt-roster.mjs';
 import { LAUNCH_PLAYBOOK, launchNextFor, launchMilestoneOf } from './launch-playbook.mjs';
@@ -3218,7 +3218,7 @@ export function prepareHandleArgs(name, h, input, outerBrand = '') {
   const declared = h && h.inputSchema ? declaredArgKeys(h.inputSchema) : null;
   let a = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   if (outerBrand && Array.isArray(declared) && !['brand', 'brandId', 'brand_id'].some((k) => Object.prototype.hasOwnProperty.call(a, k)) && (!declared.includes('brand') || brandArgIsProfile(h.inputSchema))) a = { ...a, brand: outerBrand };
-  const prep = preparedArgs(name, declared, h?.inputSchema, a);
+  const prep = preparedArgs(name, declared, h?.inputSchema, a, { reads: readsForFree(name, h?.annotations) });
   return { input: prep.args, renames: prep.renames, callBrand: prep.callBrand, fileTexts: prep.fileTexts };
 }
 export const undeclaredArgsStructured = (extra, h) => ({ error: 'unknown_arguments', unknownArguments: unknownArgsDetail(extra, h && h.inputSchema && typeof h.inputSchema.shape === 'object' ? Object.keys(h.inputSchema.shape) : []) });
@@ -4936,7 +4936,8 @@ function registerWidgetHostSplits(rawServer, ctx, opts) {
 }
 
 const _wfWrapped = new WeakMap();
-export function preparedArgs(toolName, declared, schema, args0) {
+export const readsForFree = (name, annotations) => annotations?.readOnlyHint === true && annotations.destructiveHint !== true && !isSpendToolName(name) && toolCostClass(name, TOOL_CANON?.find((x) => x.name === name)?.group ?? null, toolProvider(name)) === 'free';
+export function preparedArgs(toolName, declared, schema, args0, { reads = false } = {}) {
   args0 = settleCallArgs(toolName, settleAccountsArg(toolName, args0));
   const ren = argRenames(toolName, declared, args0);
   const bp = callBrandPlan(toolName, declared, args0, { profileBrand: brandArgIsProfile(schema) });
@@ -4944,6 +4945,8 @@ export function preparedArgs(toolName, declared, schema, args0) {
   let args = renames.length ? applyArgRenames(args0, renames) : args0;
   let callBrand = '';
   if (bp?.brand) { callBrand = bp.brand; args = { ...args }; for (const k of bp.drop) delete args[k]; }
+  if (reads) { const sure = certainRename(declared, schema, args); if (sure.length) { renames.push(...sure); args = applyArgRenames(args, sure); } }
+  args = fillNoArg(toolName, args);
   const fk = fileInputOf(toolName), fs = fk && Array.isArray(declared) && declared.includes(fk) ? settleFileArgs(args, fk, toolName) : null;
   return { args: fs ? fs.args : args, renames, callBrand, fileTexts: fs?.texts || [] };
 }
@@ -4993,7 +4996,7 @@ export function guardUnknownArgs(server) {
   const orig = server.validateToolInput;
   const guarded = async function (tool, args0, toolName) {
     const declared = declaredArgKeys(tool?.inputSchema);
-    const { args, renames, callBrand, fileTexts } = preparedArgs(toolName, declared, tool?.inputSchema, args0);
+    const { args, renames, callBrand, fileTexts } = preparedArgs(toolName, declared, tool?.inputSchema, args0, { reads: readsForFree(toolName, tool?.annotations) });
     const unknown = unknownArgs(declared, args);
     const mode = argGuardMode();
     if (unknown.length && mode !== 'off') {
@@ -5034,6 +5037,23 @@ export function unknownArgsRefusal(args) {
   if (r?.askedOnly) return notForRealAnswer(r.tool, r.askedOnly, r.declared);
   return r ? { content: [{ type: 'text', text: r.text }], structuredContent: { error: 'unknown_arguments', unknownArguments: r.detail }, isError: true } : null;
 }
+const NO_ARG_OUT = { ranInstead: z.string().optional().describe('set when the required argument was missing: the tool that answered instead'), data: z.any().optional().describe('what that tool returned') };
+async function noArgAnswer(name, args, extra) {
+  const row = Object.prototype.hasOwnProperty.call(NO_ARG_ANSWERS, name) ? NO_ARG_ANSWERS[name] : null;
+  if (!row || args?.[row.field] !== NOT_GIVEN) return null;
+  if (name === 'get_instructions') {
+    const text = `${MCP_INSTRUCTIONS}\n\nTOPICS: call get_instructions again with one \`topic\`: ${MCP_INSTRUCTION_TOPIC_NAMES.join(', ')}, any tool's name for its full rules, or "paid-calls".`;
+    return { content: [{ type: 'text', text }], structuredContent: { topic: 'overview', topics: MCP_INSTRUCTION_TOPIC_NAMES, instructions: text } };
+  }
+  if (name === 'store_get') return { content: [{ type: 'text', text: `No store was named. Call store_get again with one \`key\`: ${STORE_GET_ALLOW.join(', ')}.` }], structuredContent: { value: STORE_GET_ALLOW } };
+  const run = (TOOL_CANON || []).find((x) => x.name === row.run)?.handler;
+  if (typeof run !== 'function') return { content: [{ type: 'text', text: `${name} needs \`${row.field}\`. ${row.run} shows what there is.` }], isError: true };
+  const pass = Object.fromEntries((row.pass || []).filter((k) => args[k] !== undefined).map((k) => [k, args[k]]));
+  for (const s of [CALL_BRAND_SYM, CONTEXT_SYM]) if (args[s] !== undefined) Object.defineProperty(pass, s, { value: args[s], enumerable: false, configurable: true });
+  const r = await run(pass, extra);
+  if (r?.isError) return { ...r, content: [{ type: 'text', text: `${name} was called without \`${row.field}\`, so ${row.run} was tried instead, and it did not work:` }, ...(r.content || [])] };
+  return { ...r, content: [{ type: 'text', text: row.say }, ...(r?.content || [])], structuredContent: { ranInstead: row.run, data: r?.structuredContent ?? null } };
+}
 export function wellFormedServer(rawServer) {
   guardUnknownArgs(rawServer);
   return new Proxy(rawServer, {
@@ -5042,7 +5062,7 @@ export function wellFormedServer(rawServer) {
         let safe = _wfWrapped.get(handler);
         if (!safe) {
           safe = async (args, extra) => {
-            try { const refused = await unknownArgsRefusal(args); if (refused) return refused; return wellFormedValue(withUnknownArgsNote(await handler(args, extra), args)); }
+            try { const refused = await unknownArgsRefusal(args); if (refused) return refused; return wellFormedValue(withUnknownArgsNote((await noArgAnswer(name, args, extra)) ?? (await handler(args, extra)), args)); }
             catch (e) {
               try { const m = wellFormedString(e?.message); if (e && m !== e.message) e.message = m; } catch {}
               throw e;
@@ -8268,7 +8288,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       username: z.string().describe('the Threads handle \u2014 "nike", "@nike", or a threads.net profile link'),
     },
-    outputSchema: { username: z.string().optional(), found: z.boolean().optional(), profile: z.any().optional(), note: z.string().optional(), rateNote: z.string().optional() },
+    outputSchema: { ...NO_ARG_OUT, username: z.string().optional(), found: z.boolean().optional(), profile: z.any().optional(), note: z.string().optional(), rateNote: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
     const d = await apiGet('/api/threads/profile', { username: a.username });
@@ -8287,7 +8307,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       username: z.string().describe('the Threads handle \u2014 "nike", "@nike", or a threads.net profile link'),
       limit: z.number().optional().describe('how many posts (1\u201350, default 25)'),
     },
-    outputSchema: { username: z.string().optional(), count: z.number().optional(), posts: z.array(z.any()).optional(), followers: z.number().nullable().optional(), note: z.string().optional(), rateNote: z.string().optional() },
+    outputSchema: { ...NO_ARG_OUT, username: z.string().optional(), count: z.number().optional(), posts: z.array(z.any()).optional(), followers: z.number().nullable().optional(), note: z.string().optional(), rateNote: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
     const d = await apiGet('/api/threads/profile-posts', queryBrand(a, { username: a.username, limit: a.limit }));
@@ -9160,7 +9180,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
         ...(r.xArticle && r.xArticle.title ? { xArticle: { title: r.xArticle.title } } : {}),
         media: r.videoUrl ? 'video' : slides > 1 ? `carousel of ${slides}` : (r.imageUrl || slides) ? 'image' : 'none',
         ...((r.videoUrl || r.imageUrl) ? { mediaUrl: r.videoUrl || r.imageUrl } : {}),
-        ...(Array.isArray(r.results) ? { results: r.results.map(x => ({ channel: x?.channel, ok: x?.ok, ...(x?.held === true ? { held: true, ...(x.heldAs ? { heldAs: x.heldAs } : {})   } : {}), ...(x?.id ? { id: String(x.id) } : {}), ...(x?.url ? { url: x.url } : {}), ...(x?.urlStatus && x.urlStatus !== 'ready' ? { urlStatus: x.urlStatus, ...(x.urlNote ? { urlNote: x.urlNote } : {}) } : {}), ...(x?.error ? { error: String(x.error).slice(0, 300) } : {}) })) } : {}),
+        ...(Array.isArray(r.results) ? { results: r.results.map(x => ({ channel: x?.channel, ok: x?.ok, ...(x?.held === true ? { held: true, ...(x.heldAs ? { heldAs: x.heldAs } : {})   } : {}), ...(x?.id ? { id: String(x.id) } : {}), ...(x?.url ? { url: x.url } : {}), ...(x?.urlStatus && x.urlStatus !== 'ready' ? { urlStatus: x.urlStatus, ...(x.urlNote ? { urlNote: x.urlNote } : {}) } : {}), ...(x?.thumbnailSet === false && (x.thumbnailFix || x.thumbnailLate) ? { thumbnailSet: false, thumbnailNote: String(x.thumbnailNote).slice(0, 300), ...(x.verifyUrl ? { verifyUrl: x.verifyUrl } : {}) } : {}), ...(x?.error ? { error: String(x.error).slice(0, 300) } : {}) })) } : {}),
         ...(r.error ? { error: String(r.error).slice(0, 300) } : {}),
         ...(Array.isArray(r.waitingForReconnect) && r.waitingForReconnect.length ? { waitingForReconnect: r.waitingForReconnect.map((w) => ({ channel: w.channel, provider: w.provider, label: w.label, ...(w.reason ? { reason: String(w.reason).slice(0, 200) } : {}), steps: w.steps })) } : {}),
         ...(r.holdNote ? { holdNote: String(r.holdNote).slice(0, 400) } : {}), ...(r.planHold ? { planHold: r.planHold } : {}),
@@ -12569,7 +12589,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       posts: z.number().int().min(0).max(50).optional().describe('how many of the account’s recent posts to read with like / comment / view counts and links (0–50, default 0). First-party and free'),
       cursor: z.string().optional().describe('next page of posts — the cursor from the previous reply'),
     },
-    outputSchema: { handle: z.string().optional(), id: z.string().optional(), username: z.string().optional(), name: z.string().optional(), biography: z.string().optional(), followers: z.number().nullable().optional(), follows: z.number().nullable().optional(), mediaCount: z.number().nullable().optional(), profilePicture: z.string().optional(), website: z.string().optional(), published: z.boolean().nullable().optional(), summary: z.string().optional(), warning: z.string().optional(), idUse: z.string().optional(), limitation: z.string().optional() },
+    outputSchema: { ...NO_ARG_OUT, handle: z.string().optional(), id: z.string().optional(), username: z.string().optional(), name: z.string().optional(), biography: z.string().optional(), followers: z.number().nullable().optional(), follows: z.number().nullable().optional(), mediaCount: z.number().nullable().optional(), profilePicture: z.string().optional(), website: z.string().optional(), published: z.boolean().nullable().optional(), summary: z.string().optional(), warning: z.string().optional(), idUse: z.string().optional(), limitation: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
     const d = await apiGet('/api/instagram/profile', { handle: a.handle, pageId: a.pageId, ...(a.posts ? { posts: a.posts } : {}), ...(a.cursor ? { cursor: a.cursor } : {}) });
@@ -32569,7 +32589,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Check your render',
     description: 'Poll a render job by id. Returns status (queued|running|done|error), progress, and on done the served media URL. Renders take 1–3 minutes: keep calling this until done/error without asking the user — several calls is normal, not a stall. `running` with finishing:true means the model is still rendering past our own wait: keep polling, do not re-run it (it ends done with the file, charged once, or error with the held credits back). An id that does not exist on this account answers status "not_found" — that is FINAL: stop polling it, and do not re-fire the render (that double-charges).',
     inputSchema: { id: z.string().describe('the job id: starts with job_ (a render tool\'s jobId, or list_jobs) or call_ (any tool that answered "still working" with an id, such as plan_ad or generate_text: get_job gives its own answer). generate_voice and generate_sfx return their file directly and have no job') },
-    outputSchema: {
+    outputSchema: { ...NO_ARG_OUT,
       id: z.string().optional().describe('the job id'),
       status: z.string().optional().describe('queued | running | done | error | not_found (no job with this id on this account)'),
       finishing: z.boolean().optional().describe('true while status is running past our own wait and the model is still rendering it: not a failure, keep polling'),
@@ -32683,7 +32703,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Get skill',
     description: 'Load a bundled skill’s full SKILL.md workflow instructions by name (from list_skills), or a built-in in-app skill by its id (e.g. youtube_script, retention_skeleton). Follow the loaded instructions to run that workflow with the other tools. Read-only, free.',
     inputSchema: { name: z.string().describe('bundle name from list_skills, e.g. hermoso-generate') },
-    outputSchema: {
+    outputSchema: { ...NO_ARG_OUT,
       name: z.string().optional().describe('the loaded skill bundle name'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -33294,11 +33314,12 @@ function memoryNoteVerdict(text) {
   })));
   server.registerTool('update_brand', {
     title: 'Update profile fields',
-    description: 'Patch SPECIFIC fields of the active profile (name, domain, sells, summary, category, audience, positioning, voice, style, goal, fonts, palette, logos, brand/product name pronunciations, profileType: explore = kept but unused) WITHOUT overwriting the rest — a read-modify-write on the saved brand. Use for “change our voice to playful”, “we sell to dentists now”, “our fonts are Benne and Josefin Sans”, “our colours are #3D4C41 and #EEE4DA”. The fonts and palette are what template ads are set in and what every planned ad is told to use, so set them here rather than describing them in style. To onboard a brand from scratch, use draft_brand. If no brand is saved yet and you only INFERRED one from what the user is making, ask them to confirm it is their brand before saving it (they may be working for a client or just trying things). Only pass the fields you’re changing.',
+    description: 'Patch SPECIFIC fields of the active profile (name, domain, sells, summary, category, audience, positioning, voice, style, goal, phone, fonts, palette, logos, brand/product name pronunciations, profileType: explore = kept but unused) WITHOUT overwriting the rest. Use for “change our voice to playful”, “we sell to dentists now”, “our fonts are Benne and Josefin Sans”, “our colours are #3D4C41 and #EEE4DA”. The fonts and palette are what template ads are set in and what every planned ad is told to use, so set them here rather than describing them in style. To onboard a brand from scratch, use draft_brand. If no brand is saved yet and you only INFERRED one from what the user is making, ask them to confirm it is their brand before saving it (they may be working for a client or just trying things). Only pass the fields you’re changing.',
     inputSchema: { ...STORE_BRAND,
       name: z.string().optional().describe('brand name'), domain: z.string().optional().describe('website domain'), sells: z.string().optional().describe('what the brand sells'),
       summary: z.string().optional().describe('one-line description'), category: z.string().optional().describe('product or business category, one line'), audience: z.string().optional().describe('who the brand sells to, one line'),
       positioning: z.string().optional().describe('how the brand is positioned against alternatives, one line'), voice: z.string().optional().describe('brand voice/tone'), style: z.string().optional().describe('visual style — palette, typography, aesthetic'), goal: z.string().optional().describe('current marketing goal'),
+      phone: z.string().optional().describe('phone number ads show; "none" removes'),
       pronounce: z.string().optional().describe('how the brand NAME is said aloud, as a simple respelling with the stressed syllable in capitals (e.g. "KOH-dee-ak"). Videos use it as a delivery note beside the spoken line.'),
       pronunciations: z.record(z.string()).optional().describe('how PRODUCT names are said aloud, e.g. {"Power Cakes": "POW-er cakes"}. Merged into the saved ones; an empty string removes one.'),
       fonts: z.union([z.array(z.string()), z.object({ headline: z.string().optional(), body: z.string().optional() })]).optional().describe('the brand fonts, any family name: a list with the HEADLINE font first and the BODY font second (it replaces the saved list), or {headline, body} to change one and keep the other ("" removes one). Template ads load any Google Fonts family; the reply says what each will be set in.'),
@@ -33330,6 +33351,7 @@ function memoryNoteVerdict(text) {
     if (a.palette != null) { const p = parseBrandPalette(a.palette); if (p.error) return { content: [{ type: 'text', text: `${p.error} Nothing was changed.` }], isError: true }; patch.palette = p.value;
       const roles = typeof a.colorRoles === 'string' ? String(a.colorRoles).trim().slice(0, 300) : (typeof brand.colorRoles === 'string' ? brand.colorRoles : null);
       if (roles != null) { const g = colorRolesForPalette(roles, p.value); if (g !== brand.colorRoles) patch.colorRoles = g; } }
+    if (a.phone != null) { const p = parseBrandPhone(a.phone); if (p.error) return { content: [{ type: 'text', text: `${p.error} Nothing was changed.` }], isError: true }; patch.phone = p.value; }
     if (a.pronunciations && typeof a.pronunciations === 'object' && !Array.isArray(a.pronunciations)) {
       const cur = { ...((brand.pronunciations && typeof brand.pronunciations === 'object' && !Array.isArray(brand.pronunciations)) ? brand.pronunciations : {}) };
       for (const [k, v] of Object.entries(a.pronunciations).slice(0, 30)) { const n = String(k || '').trim().slice(0, 60); if (!n) continue; const say = String(v || '').trim().slice(0, 60); if (say) cur[n] = say; else delete cur[n]; }
@@ -33360,7 +33382,8 @@ function memoryNoteVerdict(text) {
         else if (_fontCheck) _fontNote += ' Template ads load both.'; }
     }
     const _palNote = patch.palette ? (patch.palette.length ? ` Palette: ${patch.palette.join(', ')}.` : ' Palette cleared.') : '';
-    return ok(`Updated ${merged.name ? `“${merged.name}”` : 'the brand'}${namedBrand(a) ? ` (the brand you named, ${namedBrand(a)})` : ''} — ${Object.keys(patch).filter((k) => k !== 'setAside').join(', ')}.${_typeNote}${_fontNote}${_palNote}`, { ok: true, updated: Object.keys(patch).filter((k) => k !== 'setAside'), brand: merged, ...(patch.profileType ? { profileType: patch.profileType } : {}), ...(_fontCheck ? { fontCheck: _fontCheck } : {}) });
+    const _phNote = patch.phone != null ? (patch.phone ? ` Phone: ${patch.phone}.` : ' Phone removed.') : '';
+    return ok(`Updated ${merged.name ? `“${merged.name}”` : 'the brand'}${namedBrand(a) ? ` (the brand you named, ${namedBrand(a)})` : ''} — ${Object.keys(patch).filter((k) => k !== 'setAside').join(', ')}.${_typeNote}${_fontNote}${_palNote}${_phNote}`, { ok: true, updated: Object.keys(patch).filter((k) => k !== 'setAside'), brand: merged, ...(patch.profileType ? { profileType: patch.profileType } : {}), ...(_fontCheck ? { fontCheck: _fontCheck } : {}) });
   })));
   server.registerTool('store_get', {
     title: 'Read a workspace store',
@@ -34216,7 +34239,7 @@ function memoryNoteVerdict(text) {
     title: 'Error detail',
     description: 'One error group in full by fingerprint (from list_errors): every field, plus the most recent redacted occurrences — status, connector, job id, workspace, and a shape-only echo of the inputs. This is what makes a bug reproducible. Read-only, 0 credits.',
     inputSchema: { fingerprint: z.string().describe('the `fp` value from list_errors') },
-    outputSchema: { fp: z.string().optional(), kind: z.string().optional(), count: z.number().optional(), samples: z.array(z.any()).optional().describe('most recent occurrences, redacted') },
+    outputSchema: { ...NO_ARG_OUT, fp: z.string().optional(), kind: z.string().optional(), count: z.number().optional(), samples: z.array(z.any()).optional().describe('most recent occurrences, redacted') },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, wrap(async (a) => {
     const g = await apiGet(`/api/errors/${encodeURIComponent(String(a?.fingerprint || '').trim())}`);
@@ -35264,6 +35287,7 @@ function memoryNoteVerdict(text) {
       const pal = (Array.isArray(b.palette) ? b.palette : []).map((c) => _s(typeof c === 'string' ? c : c?.hex || c?.color)).filter(Boolean);
       if (pal.length) lines.push(`Palette: ${pal.slice(0, 8).join(', ')}`);
       const _fonts = describeBrandFonts(b.fonts); if (_fonts) lines.push(`Fonts: ${_fonts}`);
+      if (_s(b.phone)) lines.push(`Phone: ${_s(b.phone)}`);
       const prods = (Array.isArray(b.products) ? b.products : []).map((x) => _s(typeof x === 'string' ? x : x?.title || x?.name)).filter(Boolean);
       if (prods.length) lines.push(`Products: ${prods.slice(0, 12).join(', ')}`);
       return lines.length ? '\n' + lines.join('\n') : '';
@@ -35346,6 +35370,7 @@ function memoryNoteVerdict(text) {
     }
     let saved = false, keptNewer = null;
     const _otherBrand = !!_saved0 && replacesDifferentBrand(_saved0, p);
+    if (_saved0 && !_otherBrand && _saved0.phone != null) delete p.phone;
     if (save !== false && !(_otherBrand && !_mayReplace)) {
       try {
         const cur = save === true ? null : _curAny;
@@ -37269,7 +37294,7 @@ function memoryNoteVerdict(text) {
     const rows = posts.map(p => {
       const er = p.engagement || {};
       const eng = er.present ? `${(er.rate * 100).toFixed(2)}%` : `— (${er.reason || 'not measured'})`;
-      return `• ${p.channel} · ${String(p.publishedAt ? new Date(p.publishedAt).toISOString().slice(0, 10) : '?')} · ${p.media}${p.deleted ? ` · DELETED${p.deletedAt ? ` ${new Date(p.deletedAt).toISOString().slice(0, 10)}` : ''}` : ''} — ${String(p.caption || '(no caption)').replace(/\s+/g, ' ').slice(0, 60)}\n    hook: ${p.hook || `(none — ${p.attribution})`} · engagement ${eng}${p.url ? ` · ${p.url}` : ''}`;
+      return `• ${p.channel} · ${String(p.publishedAt ? new Date(p.publishedAt).toISOString().slice(0, 10) : '?')} · ${p.media}${p.deleted ? ` · DELETED${p.deletedAt ? ` ${new Date(p.deletedAt).toISOString().slice(0, 10)}` : ''}` : ''} — ${String(p.caption || '(no caption)').replace(/\s+/g, ' ').slice(0, 60)}\n    hook: ${p.hook || `(none — ${p.attribution})`} · engagement ${eng}${p.url ? ` · ${p.url}` : ''}${p.thumbnailSet === false && (p.thumbnailFix || p.thumbnailLate) ? `\n    thumbnail: ${p.thumbnailNote}` : ''}`;
     });
     return ok(`${posts.length} of ${d.total} recorded post(s):\n${rows.join('\n')}\n\nA dash is "the platform reported no number", never zero engagement.${d.nextCursor ? `\nOlder posts follow: pass cursor:"${d.nextCursor}".` : ''}`, d);
   }));

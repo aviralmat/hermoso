@@ -290,6 +290,16 @@ export function argRenames(tool, declared, args) {
   }
   return out;
 }
+export function certainRename(declared, schema, args) {
+  if (!Array.isArray(declared) || typeof schema?.safeParse !== 'function' || !args || typeof args !== 'object' || Array.isArray(args)) return [];
+  const stray = unknownArgs(declared, args); if (stray.length !== 1) return [];
+  const from = stray[0], v = args[from], issues = schema.safeParse(args).error?.issues || [], to = String(issues[0]?.path?.[0] ?? '');
+  if (issues.length !== 1 || issues[0].path.length !== 1 || !declared.includes(to) || Object.prototype.hasOwnProperty.call(args, to)) return [];
+  if (v == null || BRAND_ARG_KEYS.includes(from) || notForReal(from, v)) return [];
+  const flat = (k) => k.toLowerCase().replace(/_/g, ''), same = declared.filter((d) => flat(d) === flat(from));
+  const sure = same.length ? same.length === 1 && same[0] === to : to === 'id' && /(?:_id|[a-z0-9]I[dD])$/.test(from) && !declared.some((d) => d !== 'id' && /id$/i.test(d));
+  return sure && schema.safeParse(applyArgRenames(args, [{ from, to }])).success ? [{ from, to }] : [];
+}
 export function applyArgRenames(args, renames = []) {
   if (!renames.length) return args;
   const c = { ...args };
@@ -325,4 +335,25 @@ export function brandArgIsProfile(schema) {
     const d = f && (f.description || f._def?.description || f._zod?.def?.description || (typeof f.meta === 'function' ? f.meta()?.description : ''));
     return /list_brands/.test(String(d || ''));
   } catch { return false; }
+}
+
+export const NOT_GIVEN = '__not_given__';
+export const NO_ARG_ANSWERS = Object.freeze({
+  get_instructions: { field: 'topic', kind: 'list', any: true },
+  store_get: { field: 'key', kind: 'list' },
+  get_skill: { field: 'name', kind: 'list', run: 'list_skills', say: 'No skill was named, so here is the list. Call get_skill again with one `name`.' },
+  get_job: { field: 'id', kind: 'list', run: 'list_jobs', say: 'No job id was given, so here are the recent jobs. Call get_job again with one `id`.' },
+  error_detail: { field: 'fingerprint', kind: 'list', run: 'list_errors', say: 'No fingerprint was given, so here are the recorded errors. Call error_detail again with one `fingerprint`.' },
+  threads_profile: { field: 'username', kind: 'own', run: 'threads_insights', say: 'No handle was given, so this is your own connected Threads account. For any other account, pass `username`.' },
+  list_threads_profile_posts: { field: 'username', kind: 'own', run: 'list_threads_posts', pass: ['brand', 'limit'], say: 'No handle was given, so these are the posts of your own connected Threads account. For any other account, pass `username`.' },
+  x_user: { field: 'username', kind: 'own', run: 'x_account', say: 'No handle was given, so this is your own connected X account. For any other account, pass `username`.' },
+  instagram_profile: { field: 'handle', kind: 'own', run: 'instagram_insights', say: 'No handle was given, so this is your own connected Instagram account. For any other account, pass `handle`.' },
+});
+export function fillNoArg(tool, args) {
+  const row = Object.prototype.hasOwnProperty.call(NO_ARG_ANSWERS, tool) ? NO_ARG_ANSWERS[tool] : null;
+  if (!row || (args != null && (typeof args !== 'object' || Array.isArray(args)))) return args;
+  const a = args || {}, v = a[row.field];
+  if (!(v == null || (typeof v === 'string' && !v.trim()))) return args;
+  if (!row.any && Object.keys(a).some((k) => k !== row.field && !['context', ...(row.pass || [])].includes(k))) return args;
+  return { ...a, [row.field]: NOT_GIVEN };
 }

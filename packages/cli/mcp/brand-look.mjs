@@ -92,3 +92,10 @@ export function describeBrandFonts(fonts) {
   if (f.length === 1) return `${f[0]} (headlines and body)`;
   return [`${f[0]} (headlines)`, `${f[1]} (body)`, ...f.slice(2)].join(', ');
 }
+
+export function parseBrandPhone(input) {
+  const t = String(input ?? '').trim();
+  if (!t || /^(none|remove|off)$/i.test(t)) return { value: '' };
+  if (t.length > 40 || /[\r\n]/.test(t) || (t.match(/\p{Nd}/gu) || []).length < 3) return { error: 'phone takes one phone number, up to 40 characters, written the way ads should show it, or "none" to remove it.' };
+  return { value: t };
+}
