@@ -223,8 +223,10 @@ export function missingArgsText(tool, schema, args, issues) {
 }
 
 export function argsRefusedText(tool, schema, args, issues = [], was = '') {
-  const m = missingArgsText(tool, schema, args, issues), said = m.rest.slice(0, 8).map((i) => `${(i.path || []).join('.') || '(root)'}: ${i.message}`).join('; ');
+  const m = missingArgsText(tool, schema, args, issues), lost = lossyIdText(schema, args), lostAt = new Set(lost ? _idNumbers(schema, args).filter((n) => !n.exact).map((n) => n.path.join('.')) : []);
+  const said = m.rest.filter((i) => !lostAt.has((i.path || []).join('.'))).slice(0, 8).map((i) => `${(i.path || []).join('.') || '(root)'}: ${i.message}`).join('; ');
   const named = was && was !== tool ? `${was} (now ${tool})` : tool;
+  if (lost) return `${lost}${m.text ? ` ${named}${m.text.slice(String(tool).length)}` : ''}${said ? ` Also wrong: ${said}.` : ''}`;
   return m.text ? `${named}${m.text.slice(String(tool).length)}${said ? ` Also wrong: ${said}.` : ''}` : `Arguments for ${named} did not validate — ${said}.`;
 }
 
@@ -349,6 +351,53 @@ export function numbersFromText(schema, args) {
   }
   return out;
 }
+const ID_NAME = /^(?:ids?|cursor)$/, PAGE_NAME = /^(?:page|pagination|next(?:page)?|continuation)_?token$/i, PAGE_FIELD = /^(?:after|offset|bookmark|starting_?after|ending_?before)$/i;
+const SAYS_ID = /\b(?:ids?|cursor|page token|pagination|paging|(?:next|previous)[- ]page|next(?:After|Before|Token|Cursor|Offset))\b/i;
+const NOT_AN_ID = /\b(?:phones?|dates?|YYYY|ISO|currency|budget|bids?|prices?|amounts?|usd|dollars?|cents)\b|[$€£]/i;
+const NOT_ID_NAME = /^(?:confirm|confirmed|amounts?|prices?|costs?|budgets?|bids?|spend|values?|percent|revenue|text|title|caption|query|prompt|code|names?|username|number|url|urls|language|keywords?|filter|search|answer|background|replace|replaces|plan|pack)$/;
+const TYPED_BACK = /\btyped? (?:it )?back\b|\bto confirm\b/i;
+const OWN_CODE = /(?:sku|retailer|offer|external|item_?group|tax|vat)_?ids?$|^skus?$|identity_?no$/i, SAYS_OWN_CODE = /\bSKUs?\b|\byour own (?:unique )?id\b|\bown id in the feed\b|\btax id\b/i;
+const _isIdField = (key, about) => {
+  const w = _nameWords(key); if (w[0] === 'confirm' || TYPED_BACK.test(about) || OWN_CODE.test(key) || SAYS_OWN_CODE.test(about)) return false;
+  if (w.some((x) => ID_NAME.test(x)) || PAGE_NAME.test(key) || (PAGE_FIELD.test(key) && !about)) return true;
+  return SAYS_ID.test(about) && !NOT_AN_ID.test(about) && !w.some((x) => NOT_ID_NAME.test(x));
+};
+const _hasNumber = (v, depth = 0) => typeof v === 'number' || (!!v && typeof v === 'object' && depth < 8 && Object.values(v).some((x) => _hasNumber(x, depth + 1)));
+const _fromJson = (j) => {
+  j = j && typeof j === 'object' ? j : {}; const many = j.anyOf || j.oneOf || (Array.isArray(j.type) ? j.type.map((type) => ({ ...j, type })) : null);
+  const def = many ? { type: 'union', options: many.map(_fromJson) } : j.type === 'object' || j.properties ? { type: 'object', shape: Object.fromEntries(Object.entries(j.properties || {}).map(([k, v]) => [k, _fromJson(v)])), ...(j.additionalProperties && typeof j.additionalProperties === 'object' ? { valueType: _fromJson(j.additionalProperties) } : {}) }
+    : j.type === 'array' ? { type: 'array', element: _fromJson(j.items) } : { type: j.type === 'integer' ? 'int' : j.type || 'any' };
+  return { description: j.description, _zod: { def } };
+};
+const LETTERED_ID = /\bstarts? with [a-z]{2,12}_/;
+function _idNumbers(schema, args) {
+  const out = [], open = (xs) => xs.flatMap((x) => { const b = _bare(x), d = _def(b); return d.type === 'union' ? open(d.options) : d.type ? [b] : []; });
+  const walk = (nodes, v, path, key, about) => {
+    if (path.length > 8) return;
+    const at = open(nodes);
+    if (typeof v === 'number') {
+      if (key && at.some((x) => _def(x).type === 'string') && at.every((x) => !/^(?:number|int|bigint|any|unknown)$/.test(_def(x).type)) && _isIdField(key, about)) out.push({ path, value: v, exact: Number.isSafeInteger(v) || LETTERED_ID.test(about) });
+    } else if (Array.isArray(v)) {
+      const el = at.map((x) => _def(x).element).filter(Boolean); if (el.length) v.forEach((x, i) => walk(el, x, [...path, i], key, el.map(_about).find(Boolean) || about));
+    } else if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) {
+        const named = at.map((x) => _def(x).shape).filter((sh) => sh && Object.prototype.hasOwnProperty.call(sh, k)).map((sh) => sh[k]);
+        if (named.length) { walk(named, v[k], [...path, k], k, named.map(_about).find(Boolean) || ''); continue; }
+        const each = at.map((x) => _def(x).valueType).filter(Boolean); if (each.length) walk(each, v[k], [...path, k], key, each.map(_about).find(Boolean) || about);
+      }
+    }
+  };
+  if (schema && args && typeof args === 'object' && !Array.isArray(args) && _hasNumber(args)) walk([typeof schema.safeParse === 'function' ? schema : _fromJson(schema)], args, [], '', '');
+  return out;
+}
+export function idsFromNumbers(schema, args) {
+  let out = args; for (const n of _idNumbers(schema, args)) if (n.exact) out = _setAt(out, n.path, String(n.value)); return out;
+}
+export function lossyIdText(schema, args) {
+  const lost = _idNumbers(schema, args).filter((n) => !n.exact); if (!lost.length) return '';
+  const names = [...new Set(lost.map((n) => n.path.filter((k) => typeof k !== 'number').join('.')))].slice(0, 4), many = names.length > 1;
+  return `${names.map((k) => `\`${k}\``).join(', ')} ${many ? 'were' : 'was'} sent as a number, and a number this long, or with a decimal point, can lose digits, so nothing was run. Send ${many ? 'them' : 'it'} again as text, in quotes, copied exactly from the answer that gave ${many ? 'them' : 'it'}.`;
+}
 export function applyArgRenames(args, renames = []) {
   if (!renames.length) return args;
   const c = { ...args };
@@ -394,6 +443,11 @@ export const NO_ARG_ANSWERS = Object.freeze({
   get_skill: { field: 'name', kind: 'list', run: 'list_skills', say: 'No skill was named, so here is the list. Call get_skill again with one `name`.' },
   get_job: { field: 'id', kind: 'list', run: 'list_jobs', say: 'No job id was given, so here are the recent jobs. Call get_job again with one `id`.' },
   error_detail: { field: 'fingerprint', kind: 'list', run: 'list_errors', say: 'No fingerprint was given, so here are the recorded errors. Call error_detail again with one `fingerprint`.' },
+  use_brand: { field: 'brand', kind: 'list', run: 'list_brands', say: 'No profile was named, so nothing was switched. Here is what there is. Call use_brand again with one `brand`.' },
+  enable_tools: { field: 'groups', kind: 'list', fill: [] },
+  view_images: { field: 'assetIds', kind: 'list', fill: [NOT_GIVEN], run: 'list_library', say: 'No image was named, so here is the Library. Call view_images again with up to 6 `assetIds`.' },
+  list_tiktok_comments: { field: 'videoId', kind: 'list', run: 'list_tiktok_videos', say: 'No post was named, so here are the recent TikTok posts. Call list_tiktok_comments again with one `videoId`.' },
+  meta_post_insights: { field: 'postId', kind: 'list', run: 'list_meta_posts', pass: ['brand', 'pageId'], say: 'No post was named, so here are the recent Facebook posts. Call meta_post_insights again with one `postId`; for Instagram posts, call list_meta_posts with target instagram.' },
   threads_profile: { field: 'username', kind: 'own', run: 'threads_insights', say: 'No handle was given, so this is your own connected Threads account. For any other account, pass `username`.' },
   list_threads_profile_posts: { field: 'username', kind: 'own', run: 'list_threads_posts', pass: ['brand', 'limit'], say: 'No handle was given, so these are the posts of your own connected Threads account. For any other account, pass `username`.' },
   x_user: { field: 'username', kind: 'own', run: 'x_account', say: 'No handle was given, so this is your own connected X account. For any other account, pass `username`.' },
@@ -405,5 +459,39 @@ export function fillNoArg(tool, args) {
   const a = args || {}, v = a[row.field];
   if (!(v == null || (typeof v === 'string' && !v.trim()))) return args;
   if (!row.any && Object.keys(a).some((k) => k !== row.field && !['context', ...(row.pass || [])].includes(k))) return args;
-  return { ...a, [row.field]: NOT_GIVEN };
+  return { ...a, [row.field]: row.fill ?? NOT_GIVEN };
+}
+export const noArgGiven = (row, args) => { const v = args?.[row?.field]; return v === NOT_GIVEN || (Array.isArray(v) && v[0] === NOT_GIVEN); };
+
+const HOST_OF_OTHERS = new Set(('instagram facebook fb tiktok youtube youtu twitter x threads linkedin lnkd pinterest pin reddit redd snapchat bsky telegram t whatsapp wa discord twitch vimeo medium substack tumblr quora '
+  + 'amazon amzn a ebay etsy walmart aliexpress alibaba temu rakuten mercadolibre mercadolivre shopee lazada flipkart tokopedia zalando allegro poshmark depop faire target google goo maps yelp trustpilot tripadvisor crunchbase g2 capterra producthunt '
+  + 'github gitlab wikipedia linktr linktree beacons bit tinyurl gumroad patreon kickstarter indiegogo '
+  + 'myshopify shopify wixsite wix squarespace wordpress blogspot blogger webflow framer carrd notion bigcartel godaddysites weebly hubspotpagebuilder hs-sites vercel netlify pages workers herokuapp github firebaseapp web onrender railway fly replit lovable amazonaws cloudfront azurewebsites appspot run').split(' '));
+const SITE_ENDING = /\.(?:com|net|org|io|ai|app|dev|shop|store|co|me|tv|us|uk|ca|au|de|fr|es|it|nl|se|no|dk|fi|be|ch|at|pl|pt|ie|in|jp|kr|br|mx|eu|nz|za|sg|ae)$/;
+const OTHERS = Symbol('an address on somebody else\'s site');
+function siteOf(v) {
+  const t = String(v ?? '').trim(); if (!t || /\s/.test(t)) return null;
+  const address = /^https?:\/\//i.test(t) || /^www\./i.test(t);
+  let u; try { u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`); } catch { return null; }
+  const h = u.hostname.toLowerCase().replace(/^www\./, '');
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h)) return null;
+  const parts = h.split('.'); let i = parts.length - 2;
+  if (i > 0 && parts[parts.length - 1].length === 2 && /^(co|com|org|net|gov|ac|edu)$/.test(parts[i])) i--;
+  if (u.username || u.password) return OTHERS;
+  const inside = i > 0 || u.pathname.length > 1 || !!u.search || u.hash.length > 1;
+  if (inside && (HOST_OF_OTHERS.has(parts[i]) || /^(apps|itunes|podcasts|music)\.apple\.com$|^(apps|appsource|marketplace)\.microsoft\.com$/.test(h))) return OTHERS;
+  if (!address && !SITE_ENDING.test(h)) return null;
+  return { domain: h, name: !address && /[A-Z]/.test(t) && !/[/?#:]/.test(t) ? t : parts[i] };
+}
+export function settleOneMeaning(tool, args) {
+  if (tool !== 'competitor_teardown' || !args || typeof args !== 'object' || Array.isArray(args)) return args;
+  let c = args.competitor;
+  if (typeof c === 'string' && c.trim().startsWith('{')) { try { c = JSON.parse(c); } catch { return args; } }
+  if (typeof c === 'string') {
+    const t = c.trim(); if (!t || /^(null|undefined|true|false)$|^["[]/i.test(t)) return args;
+    const s = siteOf(t); return s === OTHERS ? args : { ...args, competitor: s || { name: t } };
+  }
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return args;
+  if (c.name == null && typeof c.domain === 'string') { const s = siteOf(c.domain); if (s === OTHERS) return args; if (s) c = { ...c, name: s.name }; }
+  return c === args.competitor ? args : { ...args, competitor: c };
 }

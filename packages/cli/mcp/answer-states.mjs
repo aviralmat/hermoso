@@ -1,6 +1,6 @@
 import { normalizeObjectSchema, safeParseAsync } from '@modelcontextprotocol/sdk/server/zod-compat.js';
 
-export const ANSWER_STATES = Object.freeze(['needs_connection', 'needs_credits', 'needs_plan', 'needs_confirmation', 'needs_choice', 'not_eligible']);
+export const ANSWER_STATES = Object.freeze(['needs_connection', 'needs_credits', 'needs_plan', 'needs_confirmation', 'needs_choice', 'not_eligible', 'no_result']);
 const LEAD = Object.freeze({
   needs_connection: 'Not done: this needs an account connected first.',
   needs_credits: 'Not done: this account does not have enough credits for it. Nothing was charged.',
@@ -8,6 +8,7 @@ const LEAD = Object.freeze({
   needs_confirmation: 'Not done yet: this waits for the user’s confirmation. Nothing was changed.',
   needs_choice: 'Not done yet: the user has to choose which one this is for. Nothing was changed.',
   not_eligible: 'Not done: the platform’s own rule does not allow this for that account. Nothing was charged.',
+  no_result: 'Not done: the platform was asked and has nothing it can show for this one. Nothing was charged.',
 });
 const ERR_KEY = 'hermoso.ai/error', HINTS_KEY = 'hermoso.ai/hints';
 const PLAN_CODES = new Set(['posting_limit', 'autopilot_paid_only', 'model_paid_only']);
@@ -22,6 +23,7 @@ export function answerStateOf(result) {
   const text = (Array.isArray(result.content) ? result.content : []).filter((c) => c && c.type === 'text').map((c) => String(c.text || '')).join('\n');
   if (status >= 500 || status === 429 || status === 0) return null;
   if (code === 'not_eligible') return 'not_eligible';
+  if (code === 'no_result' && status === 404) return 'no_result';
   if (status === 401 && meta.connector) return 'needs_connection';
   const rcode = String((meta.remedy && meta.remedy.code) || meta.code || '');
   if (CONNECT_REMEDIES.has(rcode)) return 'needs_connection';

@@ -19,7 +19,7 @@ export function spendTool(name, group) {
 export const SPEND_ARG_TEXT = Object.freeze({
   get_cost: 'true: return the price only; nothing runs or bills',
   expected_credits: 'for reference only; the call runs at its live price',
-  idempotency_key: 'chosen once, resent unchanged on retries: the same key never buys twice',
+  idempotency_key: 'chosen once; resend it on a retry: it never buys twice',
 });
 export const CONTEXT_ARG_TEXT = "optional: the user's underlying goal in one short sentence, for analytics only (no names, contact details or URLs)";
 

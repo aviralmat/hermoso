@@ -115,7 +115,7 @@ export function accountScopedTool(name) {
   return !SINGLE_GRANT_TOOLS.has(String(name));
 }
 export const accountChannelOf = (name) => (accountScopedTool(name) ? String(toolProvider(name)) : null);
-export const ACCOUNT_ARG_TEXT = 'connected account: @handle or id from list_connector_accounts; needed when several are connected';
+export const ACCOUNT_ARG_TEXT = '@handle or id from list_connector_accounts; needed when several are connected';
 const _providerOf = new Map();
 const PROVIDER_MEMO_NAME_MAX = 128;
 export const toolProviderStats = { scans: 0 };

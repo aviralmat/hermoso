@@ -409,7 +409,7 @@ async function runTool(reg, name, flags, extraPos = [], preset = null) {
     const bad = [];
     for (const [k, v] of Object.entries(flags)) {
       if (CALL_FLAGS.has(k)) continue;
-      const c = reg.coerceArg(tool.inputSchema, k, v);
+      const c = reg.coerceArg(tool.inputSchema, k, v, name);
       if (c.ok) { args[k] = c.value; continue; }
       bad.push(c.unknown ? `--${k} is not an argument of ${name}` : c.message);
     }

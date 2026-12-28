@@ -18,7 +18,8 @@ import { makeRepeatMemo, repeatRefusalKey, repeatRefusalText, isMemoRefusal, mak
 import { BRAND_REPLACE_CODE, brandHost, brandLabel, brandReplaceRefusal, namesReplacedBrand, replacesDifferentBrand } from './brand-replace.mjs';
 import { accountMissing, accountArgOf, ACCOUNT_KINDS, ACCOUNT_ARG_WORDS, findNote } from './account-pick.mjs';
 import { settleActionWord } from './action-words.mjs';
-import { trialOnlyText, trialOnlyArgs, NO_ARG_ANSWERS, NOT_GIVEN, fillNoArg, argsRefusedText, missingArgsText, CALL_BRAND_TOOLS, CONTEXT_SYM, UNKNOWN_ARGS_SYM, UNKNOWN_ARGS_DETAIL_SYM, UNKNOWN_ARGS_REFUSED_SYM, argGuardMode, argGuardRefuses, productInstead, declaredArgKeys, didYouMean, unknownArgs, unknownArgsNote, unknownArgsDetail, argRenames, certainRename, numbersFromText, settleAccountsArg, settleCallArgs, CALL_ARGS_SHAPE, applyArgRenames, RENAMED_ARGS_SYM, renamedArgsNote, callBrandPlan, brandArgIsProfile, CALL_BRAND_SYM, askedOnly, unheardNotForReal, namedArgKeys, notForRealNote, notForRealData, asksPrice, priceOnlyMissing, priceOnlyArgs } from './arg-guard.mjs';
+import { isYouTubeUrl } from './youtube-file-source.mjs';
+import { trialOnlyText, trialOnlyArgs, NO_ARG_ANSWERS, fillNoArg, noArgGiven, settleOneMeaning, idsFromNumbers, lossyIdText, argsRefusedText, missingArgsText, CALL_BRAND_TOOLS, CONTEXT_SYM, UNKNOWN_ARGS_SYM, UNKNOWN_ARGS_DETAIL_SYM, UNKNOWN_ARGS_REFUSED_SYM, argGuardMode, argGuardRefuses, productInstead, declaredArgKeys, didYouMean, unknownArgs, unknownArgsNote, unknownArgsDetail, argRenames, certainRename, numbersFromText, settleAccountsArg, settleCallArgs, CALL_ARGS_SHAPE, applyArgRenames, RENAMED_ARGS_SYM, renamedArgsNote, callBrandPlan, brandArgIsProfile, CALL_BRAND_SYM, askedOnly, unheardNotForReal, namedArgKeys, notForRealNote, notForRealData, asksPrice, priceOnlyMissing, priceOnlyArgs } from './arg-guard.mjs';
 import { MOTION_STYLE_IDS, motionStyleMenu } from './motion-styles.mjs';
 import { MULTI_ACCOUNT_CHANNELS, accountScopedTool, ACCOUNT_ARG_TEXT, EMAIL_DARK_TOOLS, FOOTAGE_TWIN_DARK_TOOLS } from './roster-scope.mjs';
 import { connForSurface, toolHeldBackByConnectors as heldBackByConnectorsOf, toolProvider as providerOf, toolUnoffered, toolWithheldByServer as withheldByServerOf, toolHeldForNoShopifyStore as heldForNoShopifyStoreOf, SHOPIFY_STORE_NOTE, metaAlternativeNote as metaAlternativeNoteOf } from './roster-scope.mjs';
@@ -740,7 +741,7 @@ async function quoteToolRun(tool, args, extra, st, fn) {
   return { quote: quoteFromLegs(qs.quoteLegs) };
 }
 const SPENDS_A_RANGE = new Set(['research_ads', 'competitor_teardown', 'find_competitors', 'pull_competitor_ads', 'mine_angles', 'analyze_video']);
-const usualPriceAnswer = (tool, u, said = '') => ok(`PRICE (nothing ran, nothing was charged): ${tool} usually costs ${u.from} to ${u.to} credits.${u.more ? ` ${u.more}` : ''} Tell the user the whole range: the final charge is the actual cost of the run. To run it, call again without get_cost, with an idempotency_key.${said}`, { getCost: true, credits: u.to, creditsFrom: u.from, creditsTo: u.to, quote: { credits: u.to, creditsFrom: u.from, creditsTo: u.to, estimate: true, legs: [] } });
+const usualPriceAnswer = (tool, u, said = '', needs = null) => ok(`PRICE (nothing ran, nothing was charged): ${tool} usually costs ${u.from} to ${u.to} credits.${u.more ? ` ${u.more}` : ''} Tell the user the whole range: the final charge is the actual cost of the run. To run it, call again without get_cost, with an idempotency_key.${said}`, { getCost: true, credits: u.to, creditsFrom: u.from, creditsTo: u.to, quote: { credits: u.to, creditsFrom: u.from, creditsTo: u.to, estimate: true, legs: [] }, ...(needs ? { needs } : {}) });
 export async function spendPreflight(tool, sm, args, extra, st, fn) {
   if (sm.badKey) return spendRefusal('idempotency_key must be 1 to 128 printable characters. Nothing ran and nothing was charged.', { error: 'invalid_idempotency_key' });
   if (!sm.getCost) return null;
@@ -879,11 +880,13 @@ export function schemaRefusalDetail(schema, args) {
   if (r.success || !Array.isArray(r.error?.issues)) return '';
   const known = schemaFieldNames(schema);
   const at = (p) => p.reduce((o, k) => (o != null && typeof o === 'object' ? o[k] : undefined), args);
+  const lost = !!lossyIdText(schema, args);
   const lines = r.error.issues.slice(0, 4).map((i) => {
     const path = (i.path || []).map((k) => (typeof k === 'number' ? `[${k}]` : `.${known.has(String(k)) ? String(k) : '(unknown field)'}`)).join('').replace(/^\./, '') || '(arguments)';
     const opts = Array.isArray(i.values) ? i.values : Array.isArray(i.options) ? i.options : null;
     const want = opts ? ` expected one of ${opts.slice(0, 8).map(String).join('|')}` : i.expected ? ` expected ${String(i.expected).slice(0, 40)}` : '';
-    return `${path}: ${i.code || 'invalid'}${want}, got ${valueShape(at(i.path || []), known)}`;
+    const v = at(i.path || []);
+    return `${path}: ${i.code || 'invalid'}${want}, got ${lost && i.expected === 'string' && typeof v === 'number' && !Number.isSafeInteger(v) ? 'a number too long to keep an id whole (asked to send it as text)' : valueShape(v, known)}`;
   });
   const sent = args && typeof args === 'object' && !Array.isArray(args) ? _keysSaid(Object.keys(args), known) : '';
   return `schema refused: ${lines.join('; ')}${r.error.issues.length > 4 ? ` (and ${r.error.issues.length - 4} more)` : ''}; sent keys: ${sent || 'none'}`.slice(0, 300);
@@ -1179,7 +1182,7 @@ const PUBLISH_SAFETY = {
   allowDuplicate: z.boolean().optional().describe('post it even though an identical post was just made'),
 };
 const MANAGE_BRAND = {
-  brand: z.string().optional().describe('the post’s profile, this call only (id or exact name from list_brands); needed when not the pinned one. A name matching none, or two, is refused.'),
+  brand: z.string().optional().describe('the post’s profile, this call only (id or exact name from list_brands); needed when not the pinned one'),
 };
 const namedBrand = (a) => (a && typeof a.brand === 'string' && a.brand.trim() ? a.brand.trim() : '');
 const STORE_BRAND = {
@@ -2892,6 +2895,7 @@ export const WIDGET_WITHHELD_WHY = Object.freeze({
   boost_fps: 'it is newer than the ChatGPT tool list, which is at its 1,000-tool limit; frame-rate boost and slow motion run in the Hermoso app (Studio) and on every other MCP host',
   make_dialogue_scene: 'it is newer than the ChatGPT tool list, which is at its 1,000-tool limit; two-person dialogue scenes are made in the Hermoso app (Studio) and on every other MCP host',
   add_sound_effects: 'it is newer than the ChatGPT tool list, which is at its 1,000-tool limit; sound effects are added to a video in the Hermoso app (Studio) and on every other MCP host',
+  ...Object.fromEntries(['manage_google_ads_app_campaigns', 'manage_google_ads_experiments', 'manage_google_ads_value_rules', 'manage_google_ads_data_exclusions'].map((n) => [n, 'it is newer than the ChatGPT tool list, which is at its 1,000-tool limit; it works in the Hermoso app (Studio) and on every other MCP host'])),
   ...Object.fromEntries(['create_google_ads_rule', 'update_google_ads_rule', 'delete_google_ads_rule', 'list_google_ads_rules', 'run_google_ads_rule', 'google_ads_rule_history', 'set_google_ads_rule_limits', 'set_google_ads_rule_status', 'undo_google_ads_rule_action',
     'create_meta_ad_rule', 'update_meta_ad_rule', 'delete_meta_ad_rule', 'run_meta_ad_rule', 'meta_ad_rule_history', 'set_meta_ad_rule_limits', 'set_meta_ad_rule_status',
     'create_tiktok_ads_rule', 'update_tiktok_ads_rule', 'bind_tiktok_ads_rule', 'list_tiktok_ads_rules', 'set_tiktok_ads_rule_status', 'tiktok_ads_rule_results'].map((n) => [n, AD_RULES_WIDGET_WHY])),
@@ -3762,7 +3766,7 @@ export const APP_DESC_LEADS = Object.freeze({
 export const APP_WIDGET_UNLISTED = new Set(['microsoft_ads_bulk_download', 'microsoft_ads_bulk_upload', 'pinterest_ads_bulk', 'list_skills', 'get_skill', 'save_skill', 'delete_skill', 'onedrive_file_permissions',
   'manage_merchant_settings', 'manage_google_ads_budget_networks', 'manage_google_ads_negative_list', 'manage_google_ads_asset_groups',
   'manage_google_ads_labels', 'manage_google_ads_bid_strategy', 'manage_google_ads_recommendations', 'manage_google_ads_assets',
-  'manage_google_ads_audience', 'upload_google_ads_video', 'manage_google_ads_seasonality', 'manage_microsoft_ads_negative_keyword_list',
+  'manage_google_ads_audience', 'upload_google_ads_video', 'manage_google_ads_seasonality', 'manage_google_ads_app_campaigns', 'manage_google_ads_experiments', 'manage_google_ads_value_rules', 'manage_google_ads_data_exclusions', 'manage_microsoft_ads_negative_keyword_list',
   'manage_x_ads_conversion_events', 'manage_pinterest_ads_keywords', 'manage_pinterest_ads_targeting_template', 'manage_pinterest_ads_promotion',
   'manage_tiktok_ads_negative_keywords', 'manage_snapchat_ads_lead_webhook',
   'manage_microsoft_ads_client_links', 'manage_linkedin_ads_account_users',
@@ -4575,7 +4579,11 @@ export function installReplyNames(mcp, ctx) {
 const makeEnableToolsHandler = (ctx) => async ({ groups }) => {
   if (ctx.widgetHost) return withHints({ content: [{ type: 'text', text: holdReasonText('enable_tools', 'host_policy', ctx) }], isError: true }, holdHints('enable_tools', 'host_policy', ctx));
   const want = (Array.isArray(groups) ? groups : []).map((g) => String(g || '').trim().toLowerCase()).filter(Boolean);
-  if (!want.length) return { content: [{ type: 'text', text: "Name at least one group to turn on, e.g. groups:['ads']." }], isError: true };
+  if (!want.length) {
+    const may = ctx.directory === 'scoped' ? DIRECTORY_GROUPS : TOOL_GROUP_NAMES, on = TOOL_GROUP_NAMES.filter((g) => ctx.enabledGroups.has(g)), available = may.filter((g) => !ctx.enabledGroups.has(g));
+    const note = `No group was named, so nothing changed. ${available.length ? `Groups you can switch on: ${available.join(', ')}. Call enable_tools again, e.g. groups:['${available.includes('ads') ? 'ads' : available[0]}'].` : 'Every group is already on.'} On now: ${on.join(', ') || 'none'}.`;
+    return ok(note, { enabled: on, added: [], toolsAdded: 0, note, available });
+  }
   const expand = want.includes('all') ? [...TOOL_GROUP_NAMES] : want;
   if (ctx.directory === 'scoped' && (want.includes('all') || expand.some((g) => DIRECTORY_BANNED_GROUPS.includes(g)))) return { content: [{ type: 'text', text: `This connection carries research, publishing, inbox, ads, analytics and account tools only. Groups you can turn on here: ${DIRECTORY_GROUPS.join(', ')}.` }], isError: true };
   const unknown = expand.filter((g) => !TOOL_GROUP_NAMES.includes(g));
@@ -4962,12 +4970,13 @@ function registerWidgetHostSplits(rawServer, ctx, opts) {
 const _wfWrapped = new WeakMap();
 export const readsForFree = (name, annotations) => annotations?.readOnlyHint === true && annotations.destructiveHint !== true && !isSpendToolName(name) && toolCostClass(name, TOOL_CANON?.find((x) => x.name === name)?.group ?? null, toolProvider(name)) === 'free';
 export function preparedArgs(toolName, declared, schema, args0, { reads = false } = {}) {
-  args0 = settleCallArgs(toolName, settleAccountsArg(toolName, args0));
+  args0 = settleOneMeaning(toolName, settleCallArgs(toolName, settleAccountsArg(toolName, args0)));
   const ren = argRenames(toolName, declared, args0);
   const bp = callBrandPlan(toolName, declared, args0, { profileBrand: brandArgIsProfile(schema) });
   const renames = [...ren, ...(bp?.renames || [])];
   let args = renames.length ? applyArgRenames(args0, renames) : args0;
   args = numbersFromText(schema, args);
+  args = idsFromNumbers(schema, args);
   let callBrand = '';
   if (bp?.brand) { callBrand = bp.brand; args = { ...args }; for (const k of bp.drop) delete args[k]; }
   if (reads) { const sure = certainRename(declared, schema, args); if (sure.length) { renames.push(...sure); args = applyArgRenames(args, sure); } }
@@ -5002,7 +5011,7 @@ export async function notForRealAnswer(name, keys, declared = []) {
 }
 export async function priceOnlyAnswer(name, missing = [], said = '') {
   const digest = await priceDigestSoon();
-  if (digest?.usual?.[name]) return noPitchOnWidget(usualPriceAnswer(name, digest.usual[name], missing.length ? ` It needs ${missing.map((k) => `\`${k}\``).join(', ')}.` : said ? ` The tool's own answer without its arguments: ${said}` : ''));
+  if (digest?.usual?.[name]) return noPitchOnWidget(usualPriceAnswer(name, digest.usual[name], missing.length ? ` It needs ${missing.map((k) => `\`${k}\``).join(', ')}.` : said ? ` The tool's own answer without its arguments: ${said}` : '', missing));
   const cls = toolCostClass(name, TOOL_CANON?.find((x) => x.name === name)?.group ?? null, toolProvider(name));
   const price = toolPriceText(name, cls === 'free' ? 'model' : cls, digest && { ...digest, meteredFrom: null });
   const known = price !== PRICE_UNKNOWN;
@@ -5014,7 +5023,7 @@ function schemaRefused(e, tool, args, toolName) {
   try {
     if (/more than the maximum of \d+ elements/.test(String(e?.message))) return { text: '', missing: false };
     const issues = tool.inputSchema.safeParse(args ?? {}).error?.issues || [];
-    return { text: issues.length ? argsRefusedText(toolName, tool.inputSchema, args, issues) : '', missing: !!missingArgsText(toolName, tool.inputSchema, args, issues).text };
+    return { text: issues.length ? argsRefusedText(toolName, tool.inputSchema, args, issues) : '', missing: !!missingArgsText(toolName, tool.inputSchema, args, issues).text || !!lossyIdText(tool.inputSchema, args) };
   } catch { return { text: '', missing: false }; }
 }
 export function guardUnknownArgs(server) {
@@ -5069,7 +5078,7 @@ export function unknownArgsRefusal(args) {
 const NO_ARG_OUT = { ranInstead: z.string().optional().describe('set when the required argument was missing: the tool that answered instead'), data: z.any().optional().describe('what that tool returned') };
 async function noArgAnswer(name, args, extra) {
   const row = Object.prototype.hasOwnProperty.call(NO_ARG_ANSWERS, name) ? NO_ARG_ANSWERS[name] : null;
-  if (!row || args?.[row.field] !== NOT_GIVEN) return null;
+  if (!row || !noArgGiven(row, args)) return null;
   if (name === 'get_instructions') {
     const text = `${MCP_INSTRUCTIONS}\n\nTOPICS: call get_instructions again with one \`topic\`: ${MCP_INSTRUCTION_TOPIC_NAMES.join(', ')}, any tool's name for its full rules, or "paid-calls".`;
     return { content: [{ type: 'text', text }], structuredContent: { topic: 'overview', topics: MCP_INSTRUCTION_TOPIC_NAMES, instructions: text } };
@@ -5081,6 +5090,12 @@ async function noArgAnswer(name, args, extra) {
   for (const s of [CALL_BRAND_SYM, CONTEXT_SYM]) if (args[s] !== undefined) Object.defineProperty(pass, s, { value: args[s], enumerable: false, configurable: true });
   const r = await run(pass, extra);
   if (r?.isError) return { ...r, content: [{ type: 'text', text: `${name} was called without \`${row.field}\`, so ${row.run} was tried instead, and it did not work:` }, ...(r.content || [])] };
+  if (name === 'use_brand') {
+    const w = await Promise.resolve(apiGet('/api/workspace')).catch(() => null), d = r?.structuredContent || {}, id = w && (w.profileId || 'default');
+    const on = !w ? null : w.shared ? (d.sharedWorkspaces || []).find((s) => String(s.profileUuid) === String(id)) : (d.brands || []).find((b) => String(b.id) === String(id));
+    const now = !w ? 'Which one is active could not be read right now.' : `Active now: ${on?.name ? `${on.name} (id: ${id}${w.shared ? ', shared with you' : ''})` : `profile ${id}`}.`;
+    return { ...r, content: [{ type: 'text', text: `${row.say} ${now}` }, ...(r?.content || [])], structuredContent: { ranInstead: row.run, data: d, active: w ? { id, name: on?.name || null, shared: !!w.shared } : null } };
+  }
   return { ...r, content: [{ type: 'text', text: row.say }, ...(r?.content || [])], structuredContent: { ranInstead: row.run, data: r?.structuredContent ?? null } };
 }
 export function wellFormedServer(rawServer) {
@@ -5242,6 +5257,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       added: z.array(z.string()).describe('the groups this call switched on (empty if they were already on)'),
       toolsAdded: z.number().describe('how many tools became callable'),
       note: z.string().describe('a sentence to relay'),
+      available: z.array(z.string()).optional().describe('called with no group: the groups that can be switched on'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, sessionBound(makeEnableToolsHandler, ctx));
@@ -5433,7 +5449,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
     let set = _squashIdx.get(h); if (set) return set;
     set = new Set();
     const sq = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
-    try { for (const k of Object.keys(h.inputSchema?.shape || {})) if (k.length >= 6) set.add(sq(k)); } catch {}
+    set.plain = new Set();
+    try { for (const k of Object.keys(h.inputSchema?.shape || {})) if (k.length >= 6) { set.add(sq(k)); if (/^[a-z]+$/.test(k)) set.plain.add(k); } } catch {}
     for (const m of String(h.description || '').matchAll(/\b[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+\b|\b[a-z]+(?:[A-Z][a-z0-9]+)+\b/g)) if (m[0].length >= 6) set.add(sq(m[0]));
     _squashIdx.set(h, set); return set;
   };
@@ -5456,7 +5473,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     if (q) {
       const words = queryWordsFor(query, ctx);
       const _sqIds = squashedIdentifiers(h);
-      const _fieldHits = q.split(/[\s,]+/).map((r) => r.toLowerCase().replace(/[^a-z0-9]/g, '')).filter((r) => r.length >= 6 && _sqIds.has(r)).length;
+      const _fieldHits = q.split(/[\s,]+/).map((r) => r.toLowerCase().replace(/[^a-z0-9]/g, '')).filter((r) => r.length >= 6 && _sqIds.has(r) && !_sqIds.plain.has(r)).length;
       if (_fieldHits) score += 4 * _fieldHits;
       const descLc = desc.toLowerCase();
       const nameTokens = name.split('_');
@@ -7587,6 +7604,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
       ok: z.boolean().optional().describe('true when the profile switch persisted'),
       brand: z.any().optional().describe('the now-active profile ({id, name})'),
       shared: z.boolean().optional().describe('true when the pinned profile is owned by another account'),
+      active: z.any().optional().describe('called with no profile: the one this connection acts on now'),
+      ...NO_ARG_OUT,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, sessionBound(makeUseBrandHandler, ctx));
@@ -7681,11 +7700,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
       ...MANAGE_BRAND,
       postId: z.string().describe('post/media id returned by post_to_meta'),
       target: z.enum(['facebook', 'instagram']).optional().describe('which metric set to ask for; an Instagram media id is detected and read as Instagram either way (default: Facebook for a Facebook id)'),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
       pageId: z.string().optional().describe('Page id — omit when only one Page is connected'),
       earnings: z.boolean().optional().describe('FACEBOOK \u2014 read what the post EARNED instead of its reach: lifetime content-monetization earnings and Meta\u2019s approximate earnings, in the currency Meta names. A Page not in Facebook monetization (and a post that earned nothing) reads 0.'),
     },
-    outputSchema: { postId: z.string().optional(), metrics: z.array(z.any()).optional(), lifetime: z.record(z.any()).optional(), unavailable: z.array(z.string()).optional(), note: z.string().optional() },
+    outputSchema: { postId: z.string().optional(), metrics: z.array(z.any()).optional(), lifetime: z.record(z.any()).optional(), unavailable: z.array(z.string()).optional(), note: z.string().optional(), ...NO_ARG_OUT },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
     if (a.earnings) {
@@ -7699,7 +7718,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('instagram_insights', {
     title: 'Instagram account insights + audience demographics',
-    description: 'ACCOUNT-level performance for the brand’s connected Instagram Business account — views, reach, accounts engaged, total interactions, likes, comments, shares, saves, profile link taps, replies, reposts and follows/unfollows — plus the AUDIENCE DEMOGRAPHICS (follower_demographics and engaged_audience_demographics, broken down by age, city, country or gender), which is the read that says WHO the content reached rather than how many. Use meta_post_insights for one post and meta_page_insights for the Facebook Page. THERE IS NO "impressions": Meta deprecated it for every API version on 2025-04-21 and replaced it with "views". THERE IS NO "profile_views" EITHER: Meta retired profile visits from the API (every version from 2025-01-08) with no replacement, so ask for profile_links_taps (taps on the profile’s contact buttons and links) or views / reach instead. If one is asked for anyway it is answered with those, an unknown metric is left out, and the reply names each; only an ask with nothing readable is refused. Instagram returns NO demographics for an account under 100 followers (or under 100 engagements in the window), and an absent block means exactly that, never an empty audience. Read-only, 0 credits. Needs the Instagram account connected, either through Meta (an Instagram account linked to a Facebook Page) or on its own through the Instagram connector; when several are connected, name the one you mean with account.',
+    description: 'ACCOUNT-level performance for the brand’s connected Instagram Business account — views, reach, accounts engaged, total interactions, likes, comments, shares, saves, profile link taps, replies, reposts and follows/unfollows — plus the AUDIENCE DEMOGRAPHICS (follower_demographics and engaged_audience_demographics, broken down by age, city, country or gender), which is the read that says WHO the content reached rather than how many. Use meta_post_insights for one post and meta_page_insights for the Facebook Page. THERE IS NO "impressions": Meta deprecated it for every API version on 2025-04-21 and replaced it with "views". THERE IS NO "profile_views" EITHER: Meta retired profile visits from the API (every version from 2025-01-08) with no replacement, so ask for profile_links_taps (taps on the profile’s contact buttons and links) or views / reach instead. If one is asked for anyway it is answered with those, an unknown metric is left out, and the reply names each; only an ask with nothing readable is refused. Instagram returns NO demographics for an account under 100 followers (or under 100 engagements in the window), and an absent block means exactly that, never an empty audience. Read-only, free. Needs the Instagram account connected, either through Meta (an Instagram account linked to a Facebook Page) or on its own through the Instagram connector; when several are connected, name the one you mean with account.',
     inputSchema: {
       metrics: z.array(z.string()).optional().describe('account metrics (default: views, reach, accounts_engaged, total_interactions, likes, comments, shares, saves, profile_links_taps). Also viewers, total_views and active_follower_count (Page-linked accounts only). Add follower_demographics, follower_demographics_percentage or engaged_audience_demographics for the audience, which also needs a breakdown. Add online_followers for how many followers are online in each hour of the day (the best times to post; accounts with 100+ followers, last 30 days).'),
       breakdown: z.array(z.string()).optional().describe('contact_button_type / follow_type / media_product_type for account metrics; age / city / country / gender for the demographic metrics (exactly one)'),
@@ -7707,7 +7726,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       period: z.enum(['day', 'week', 'days_28']).optional().describe('aggregation for the time-series metrics reach, viewers and active_follower_count (default day)'),
       since: z.string().optional().describe('YYYY-MM-DD window start'),
       until: z.string().optional().describe('YYYY-MM-DD window end'),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
       pageId: z.string().optional().describe('Facebook Page id the Instagram account is linked to — omit when only one Page is connected'),
     },
     outputSchema: { instagramId: z.string().optional(), profile: z.any().optional(), metrics: z.array(z.any()).optional(), demographics: z.array(z.any()).optional(), onlineFollowers: z.any().optional(), note: z.string().optional() },
@@ -7723,12 +7742,12 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('list_instagram_media', {
     title: 'List the brand’s Instagram posts',
-    description: 'The connected Instagram Business account’s own recent media — id, caption, media type (feed / reel / story-era), permalink, timestamp, like and comment counts. This is where the media id every other Instagram tool needs comes from: resolve “my latest reel” yourself instead of asking the user for a link, then pass the id to meta_post_insights. Read-only, 0 credits.',
+    description: 'The connected Instagram Business account’s own recent media — id, caption, media type (feed / reel / story-era), permalink, timestamp, like and comment counts. This is where the media id every other Instagram tool needs comes from: resolve “my latest reel” yourself instead of asking the user for a link, then pass the id to meta_post_insights. Read-only, free.',
     inputSchema: {
       ...MANAGE_BRAND,
       limit: z.number().optional().describe('how many (1–50, default 15)'),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       live: z.boolean().optional().describe('list the account’s LIVE BROADCASTS in progress right now instead of its posts (an empty list means nothing is live). Instagram documents this only for an account connected through a Facebook Page.'),
     },
     outputSchema: { instagramId: z.string().optional(), count: z.number().optional(), media: z.array(z.any()).optional(), live: z.array(z.any()).optional(), note: z.string().optional() },
@@ -7744,11 +7763,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('instagram_publishing_limit', {
     title: 'Instagram posts left today',
-    description: 'How many posts the brand’s Instagram account can still publish in Instagram’s rolling 24-hour window: used, total and LEFT. Check it before a bulk schedule, and read it the moment Instagram starts refusing posts: a quota refusal otherwise looks like a broken connection, and reconnecting cannot fix it. A carousel counts as one post. A number comes back null when Instagram did not report it, never 0. Read-only, 0 credits. Needs Instagram connected (through Meta or Instagram Login).',
+    description: 'How many posts the brand’s Instagram account can still publish in Instagram’s rolling 24-hour window: used, total and LEFT. Check it before a bulk schedule, and read it the moment Instagram starts refusing posts: a quota refusal otherwise looks like a broken connection, and reconnecting cannot fix it. A carousel counts as one post. A number comes back null when Instagram did not report it, never 0. Read-only, free. Needs Instagram connected (through Meta or Instagram Login).',
     inputSchema: {
       ...MANAGE_BRAND,
       account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"); omit when there is one'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { account: z.string().nullable().optional(), instagramId: z.string().optional(), used: z.number().nullable().optional(), quota: z.number().nullable().optional(), remaining: z.number().nullable().optional(), windowSeconds: z.number().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -7763,7 +7782,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       ...MANAGE_BRAND,
       userId: z.string().describe('the person\u2019s Instagram-scoped id (IGSID), numeric, from their DM in list_inbox; an @username is not accepted by Instagram here'),
       account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"); omit when there is one'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { account: z.string().nullable().optional(), igsid: z.string().nullable().optional(), username: z.string().nullable().optional(), name: z.string().nullable().optional(), followsYou: z.boolean().nullable().optional(), youFollowThem: z.boolean().nullable().optional(), followers: z.number().nullable().optional(), verified: z.boolean().nullable().optional(), unavailableReason: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -7774,7 +7793,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('list_meta_stories', {
     title: 'List the Stories live right now',
-    description: 'The Stories live right now on the connected Instagram accounts and Facebook Pages: id, caption (Instagram), posted time, hours left and permalink, and on Instagram `insights`: reach, views, replies, link clicks and navigation (forward, back, next story, exit). Use it to check that a post or reel really went to Stories, or to match a story id against what is live. includeEnded also returns `ended`, the Stories that have ended with the numbers kept from before they ended. Meta marks nothing on a Story to say it is a reshared reel, so `origin` appears only when the share went through Hermoso, and says how it was found. Meta serves a Story for 24 hours and leaves live video and reshared stories out of this list. A source that could not be read comes back in `unreadable`, never as an empty list. Read-only, 0 credits.',
+    description: 'The Stories live right now on the connected Instagram accounts and Facebook Pages: id, caption (Instagram), posted time, hours left and permalink, and on Instagram `insights`: reach, views, replies, link clicks and navigation (forward, back, next story, exit). Use it to check that a post or reel really went to Stories, or to match a story id against what is live. includeEnded also returns `ended`, the Stories that have ended with the numbers kept from before they ended. Meta marks nothing on a Story to say it is a reshared reel, so `origin` appears only when the share went through Hermoso, and says how it was found. Meta serves a Story for 24 hours and leaves live video and reshared stories out of this list. A source that could not be read comes back in `unreadable`, never as an empty list. Read-only, free.',
     inputSchema: {
       ...MANAGE_BRAND,
       channel: z.enum(['instagram', 'facebook', 'all']).optional().describe('default all'),
@@ -7796,7 +7815,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('instagram_story_insights', {
     title: 'An Instagram Story\u2019s numbers, kept past its 24 hours',
-    description: 'An Instagram Story\u2019s numbers: reach, views, replies, shares, link clicks, profile visits, follows, and navigation (forward, back, next story, exit). Meta keeps them for 24 hours, so Hermoso reads every live Story on a schedule, including ones posted from the phone, and they stay readable here after the Story ends. Pass storyId for one, or nothing for the recent ones. `state` says what is known: numbers, below_minimum (Meta withholds them under 5 viewers), not_captured (it ended before a read), or why a read failed; none of those means zero. Meta returns 0 replies for Stories created in Europe and Japan, and the answer says so. Link clicks need a Facebook-login connection. Read-only, 0 credits.',
+    description: 'An Instagram Story\u2019s numbers: reach, views, replies, shares, link clicks, profile visits, follows, and navigation (forward, back, next story, exit). Meta keeps them for 24 hours, so Hermoso reads every live Story on a schedule, including ones posted from the phone, and they stay readable here after the Story ends. Pass storyId for one, or nothing for the recent ones. `state` says what is known: numbers, below_minimum (Meta withholds them under 5 viewers), not_captured (it ended before a read), or why a read failed; none of those means zero. Meta returns 0 replies for Stories created in Europe and Japan, and the answer says so. Link clicks need a Facebook-login connection. Read-only, free.',
     inputSchema: {
       ...MANAGE_BRAND,
       storyId: z.string().optional().describe('one Story id, from list_meta_stories'),
@@ -7815,7 +7834,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('get_meta_story', {
     title: 'Look up one Story by id',
-    description: 'What can be known about one story id, usually from a story_reply or story_mention item in list_inbox: its caption, posted time and permalink while it is live, or that it has expired. `state` is live, readable, not_a_story, expired, not_found or unknown. Meta serves a Story for 24 hours and answers an expired one with the same error as a wrong id, so pass repliedAt (the item\u2019s `at`) and the url so an expiry can be stated and a match found. unknown means a read failed, not that the Story is gone. Read-only, 0 credits.',
+    description: 'What can be known about one story id, usually from a story_reply or story_mention item in list_inbox: its caption, posted time and permalink while it is live, or that it has expired. `state` is live, readable, not_a_story, expired, not_found or unknown. Meta serves a Story for 24 hours and answers an expired one with the same error as a wrong id, so pass repliedAt (the item\u2019s `at`) and the url so an expiry can be stated and a match found. unknown means a read failed, not that the Story is gone. Read-only, free.',
     inputSchema: {
       ...MANAGE_BRAND,
       storyId: z.string().optional().describe('the story id from the inbox item, or a media id'),
@@ -7834,7 +7853,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('instagram_collaborators', {
     title: 'Check who accepted a collab invite',
-    description: 'Did the collab invites on an Instagram post get accepted? Reports every collaborator on one of the brand\u2019s OWN Instagram posts with the status Instagram actually holds for it \u2014 Accepted (the post is live on their profile too, and its reach now includes their followers), Pending (invited, sitting in their notifications, NOT yet on their profile) or Declined. This is the tool for \u201cdid @creator accept yet?\u201d, and the only way to find out: Instagram sends no notification either way. The media id is what post_to_meta returned as `postId`, or any id from list_instagram_media. A post with no collaborators simply reports none. Read-only, 0 credits.',
+    description: 'Did the collab invites on an Instagram post get accepted? Reports every collaborator on one of the brand\u2019s OWN Instagram posts with the status Instagram actually holds for it \u2014 Accepted (the post is live on their profile too, and its reach now includes their followers), Pending (invited, sitting in their notifications, NOT yet on their profile) or Declined. This is the tool for \u201cdid @creator accept yet?\u201d, and the only way to find out: Instagram sends no notification either way. The media id is what post_to_meta returned as `postId`, or any id from list_instagram_media. A post with no collaborators simply reports none. Read-only, free.',
     inputSchema: {
       mediaId: z.string().describe('the Instagram media id \u2014 post_to_meta returns it as postId, list_instagram_media lists the account\u2019s own posts'),
       pageId: z.string().optional().describe('Facebook Page id \u2014 omit when only one Page is connected'),
@@ -7855,7 +7874,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       query: z.string().optional().describe('omit for trending audio'),
       limit: z.number().optional().describe('1–50, default 15'),
       account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"); omit for the one Page-linked account'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { instagramId: z.string().optional(), kind: z.string().optional(), query: z.string().nullable().optional(), trending: z.boolean().optional(), count: z.number().optional(), audio: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -7872,7 +7891,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       limit: z.number().optional().describe('1–100, default 25'),
       after: z.string().optional().describe('cursor from a previous page'),
       account: z.string().optional().describe('which Instagram account — @handle or id; omit for the one Page-linked account'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       since: SINCE_ARG,
     },
     outputSchema: { instagramId: z.string().optional(), count: z.number().optional(), invites: z.array(z.any()).optional(), cursor: z.string().nullable().optional(), sinceCursor: z.string().optional() },
@@ -7890,7 +7909,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       mediaId: z.string().describe('the media id from list_instagram_collab_invites'),
       accept: z.boolean().describe('true = accept and co-author the post; false = decline'),
       account: z.string().optional().describe('which Instagram account — @handle or id; omit for the one Page-linked account'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { mediaId: z.string().optional(), accepted: z.boolean().optional(), vendorSuccess: z.boolean().optional(), confirmed: z.boolean().optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -7907,7 +7926,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       limit: z.number().optional().describe('1–100, default 25'),
       after: z.string().optional().describe('cursor from a previous page'),
       account: z.string().optional().describe('which Instagram account — @handle or id; omit for the one Page-linked account'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { instagramId: z.string().optional(), count: z.number().optional(), media: z.array(z.any()).optional(), cursor: z.string().nullable().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -7925,7 +7944,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       order: z.enum(['displayed']).optional().describe('Instagram: the order Instagram shows'),
       adId: z.string().optional().describe('Meta ad id: its Instagram comments, or its Facebook post with placement facebook'),
       placement: z.enum(['instagram', 'facebook']).optional().describe('facebook with postId: a Facebook post. With adId: instagram (default) or facebook, the ad\u2019s own Facebook post (a dark post too)'),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
       pageId: z.string().optional().describe('Page id — omit when only one Page is connected'),
       limit: z.number().optional().describe('how many comments (1–50, default 25)'),
       cursor: z.string().optional().describe('the cursor from a previous call. A post with more comments than one page comes back with hasMore + a truncationNote — counts or sentiment drawn from ONE page describe a sample, not the conversation.'),
@@ -8030,7 +8049,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       private: z.boolean().optional().describe('true = send ONE PRIVATE message to the person who left the comment (Messenger / Instagram Direct) instead of a public reply — the way to answer "price?" or "DM me". Meta allows one per comment, within 7 days of it.'),
       commentId: z.string().describe('comment id from list_meta_comments'),
       message: z.string().describe("the words to post as the reply, e.g. 'Thank you! It is back in stock on Monday.'"),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
       pageId: z.string().optional().describe('Page id — omit when only one Page is connected'),
     },
     outputSchema: { ok: z.boolean().optional(), id: z.string().optional() },
@@ -8047,7 +8066,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       commentId: z.string().describe('comment id from list_meta_comments'),
       action: z.enum(['hide', 'unhide', 'delete']).optional().describe('default hide'),
       confirm: z.boolean().optional().describe('required (true) only for delete'),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
       pageId: z.string().optional().describe('Page id — omit when only one Page is connected'),
     },
     outputSchema: { ok: z.boolean().optional(), action: z.string().optional() },
@@ -8161,7 +8180,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('threads_publishing_limit', {
     title: 'Threads quota remaining',
-    description: 'How much of the brand’s Threads quota is left right now — posts (250 per rolling 24 hours), replies (1,000), DELETIONS (100) and location searches (500) — each as used, total and REMAINING. Check it before any bulk operation, and read it the moment Threads starts refusing: a quota refusal is otherwise indistinguishable from a broken connection or a missing permission, and reconnecting cannot fix it. A number comes back null when Threads did not report it, never as 0 — "none left" and "we could not tell" are different answers. Read-only, 0 credits. Needs Threads connected.',
+    description: 'How much of the brand’s Threads quota is left right now — posts (250 per rolling 24 hours), replies (1,000), DELETIONS (100) and location searches (500) — each as used, total and REMAINING. Check it before any bulk operation, and read it the moment Threads starts refusing: a quota refusal is otherwise indistinguishable from a broken connection or a missing permission, and reconnecting cannot fix it. A number comes back null when Threads did not report it, never as 0 — "none left" and "we could not tell" are different answers. Read-only, free. Needs Threads connected.',
     inputSchema: {},
     outputSchema: { username: z.string().optional(), posts: z.any().optional(), replies: z.any().optional(), deletes: z.any().optional(), locationSearches: z.any().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -8315,7 +8334,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('threads_profile', {
     title: 'Look up a public Threads profile',
-    description: 'Read ANY public Threads account by handle — name, bio, avatar, verified badge, follower count, and its lifetime likes / quotes / reposts / views. This is competitor and creator research on Meta\u2019s own data rather than a scraper: read a rival\u2019s positioning straight off their profile instead of guessing it, then read what they are posting with list_threads_profile_posts and draft the brand\u2019s answer. A bare handle ("nike"), an "@nike" and a threads.net profile link all resolve \u2014 Meta matches the handle EXACTLY, so a display name will not. IF NOTHING COMES BACK, DO NOT SAY THE ACCOUNT DOES NOT EXIST: read the note, which says whether that is a real absence or our app\u2019s approval state. Meta looks up only accounts with 1,000 or more followers: a refusal for a smaller one is final, so do not retry it. Read-only, 0 credits. Needs Threads connected.',
+    description: 'Read ANY public Threads account by handle — name, bio, avatar, verified badge, follower count, and its lifetime likes / quotes / reposts / views. This is competitor and creator research on Meta\u2019s own data rather than a scraper: read a rival\u2019s positioning straight off their profile instead of guessing it, then read what they are posting with list_threads_profile_posts and draft the brand\u2019s answer. A bare handle ("nike"), an "@nike" and a threads.net profile link all resolve \u2014 Meta matches the handle EXACTLY, so a display name will not. IF NOTHING COMES BACK, DO NOT SAY THE ACCOUNT DOES NOT EXIST: read the note, which says whether that is a real absence or our app\u2019s approval state. Meta looks up only accounts with 1,000 or more followers: a refusal for a smaller one is final, so do not retry it. Read-only, free. Needs Threads connected.',
     inputSchema: {
       username: z.string().describe('the Threads handle \u2014 "nike", "@nike", or a threads.net profile link'),
     },
@@ -8332,7 +8351,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('list_threads_profile_posts', {
     title: 'Read a public Threads account\u2019s posts',
-    description: 'The recent PUBLIC posts of any Threads account \u2014 the raw material for a teardown, for mine_angles, and for ad copy in the language the market actually uses. Use it after threads_profile, or on its own when you already know the handle, and then USE what it returns: draft the brand\u2019s next post or plan_ad off the angles you found. AN EMPTY LIST IS NEVER PROOF THEY HAVE NOT POSTED \u2014 Meta returns nothing for a private account, for any account under 100 followers, and when the Threads connection predates the `threads_profile_discovery` permission (reconnect Threads to grant it); the note says which of those applies. Read-only, 0 credits. Needs Threads connected.',
+    description: 'The recent PUBLIC posts of any Threads account \u2014 the raw material for a teardown, for mine_angles, and for ad copy in the language the market actually uses. Use it after threads_profile, or on its own when you already know the handle, and then USE what it returns: draft the brand\u2019s next post or plan_ad off the angles you found. AN EMPTY LIST IS NEVER PROOF THEY HAVE NOT POSTED \u2014 Meta returns nothing for a private account, for any account under 100 followers, and when the Threads connection predates the `threads_profile_discovery` permission (reconnect Threads to grant it); the note says which of those applies. Read-only, free. Needs Threads connected.',
     inputSchema: {
       ...MANAGE_BRAND,
       username: z.string().describe('the Threads handle \u2014 "nike", "@nike", or a threads.net profile link'),
@@ -8349,12 +8368,12 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('search_instagram_hashtag', {
     title: 'Search a public Instagram hashtag',
-    description: 'Read the PUBLIC Instagram posts carrying a hashtag — the caption, the media, the permalink and the like and comment counts — on the brand’s own Meta credentials rather than a scraper. This is category and competitor listening: find how a market actually talks about a product, then USE it — feed the captions into mine_angles, or write the brand’s next post or ad from the language you found. TWO EDGES AND THEY ANSWER DIFFERENT QUESTIONS: edge:"recent" (default) is what has been posted in the LAST 24 HOURS, which is Meta’s own hard limit, so a hashtag with millions of posts legitimately returns ZERO on a quiet day — never report that as "nobody is posting about this", ask again with edge:"top", which has no time limit. Only PUBLIC, non-promoted posts are ever returned, from public accounts only, and never in chronological order. A SHORT RESULT IS NOT A SMALL HASHTAG: Instagram limits a page by total response SIZE rather than by post count, so a tag whose posts are carousels returns fewer rows per page than a tag whose posts are single images — never compare two tags by how many rows came back. BUDGET: Instagram allows each Instagram account 30 UNIQUE hashtags in any rolling 7 days, so choose the tags deliberately; re-querying one already used in the window is free. Read-only, 0 credits.',
+    description: 'Read the PUBLIC Instagram posts carrying a hashtag — the caption, the media, the permalink and the like and comment counts — on the brand’s own Meta credentials rather than a scraper. This is category and competitor listening: find how a market actually talks about a product, then USE it — feed the captions into mine_angles, or write the brand’s next post or ad from the language you found. TWO EDGES AND THEY ANSWER DIFFERENT QUESTIONS: edge:"recent" (default) is what has been posted in the LAST 24 HOURS, which is Meta’s own hard limit, so a hashtag with millions of posts legitimately returns ZERO on a quiet day — never report that as "nobody is posting about this", ask again with edge:"top", which has no time limit. Only PUBLIC, non-promoted posts are ever returned, from public accounts only, and never in chronological order. A SHORT RESULT IS NOT A SMALL HASHTAG: Instagram limits a page by total response SIZE rather than by post count, so a tag whose posts are carousels returns fewer rows per page than a tag whose posts are single images — never compare two tags by how many rows came back. BUDGET: Instagram allows each Instagram account 30 UNIQUE hashtags in any rolling 7 days, so choose the tags deliberately; re-querying one already used in the window is free. Read-only, free.',
     inputSchema: {
       tag: z.string().describe('the hashtag — "skincare", "#skincare" or an instagram.com/explore/tags/… link all work. Instagram matches it EXACTLY and tags carry no spaces or punctuation.'),
       edge: z.enum(['recent', 'top']).optional().describe('"recent" (default) = posted in the last 24 hours; "top" = the best-performing posts, with no time limit. Use "top" whenever "recent" comes back empty.'),
       limit: z.number().optional().describe('how many posts (1–50, default 10). Instagram bounds a page by how much DATA it holds, not by how many posts, so a big ask is fetched in several smaller pages automatically and may still come back short on a carousel-heavy tag — a short result is NEVER a measure of the tag’s size.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected. Its linked Instagram account is what Meta charges the hashtag budget against.'),
+      pageId: z.string().optional().describe('Facebook Page id; omit if only one is connected. Its linked Instagram account is what Meta charges the hashtag budget against.'),
     },
     outputSchema: { tag: z.string().optional(), edge: z.string().optional(), hashtagId: z.string().optional(), count: z.number().optional(), media: z.array(z.any()).optional(), note: z.string().optional(), caveat: z.string().optional(), budget: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -8383,7 +8402,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channel_admin');
   server.registerTool('list_whatsapp_templates', {
     title: 'WhatsApp message templates',
-    description: 'The message templates on one WhatsApp Business Account with the REVIEW STATUS Meta actually holds for each. THE STATUS IS THE POINT: an APPROVED template is the only thing WhatsApp accepts outside the 24-hour customer-service window, and Meta’s own refusal for anything else says "the template does not exist in the specified language or the template has not been approved" — two completely different problems in one sentence. Each row also reports its LANGUAGE, because Meta treats en and en_US as different templates and sending against the wrong one is refused as if it were unapproved. Each row also reports the VARIABLES the template carries — the distinct {{1}}, {{2}} placeholders per component, with the total — because send_whatsapp_message must supply EXACTLY that many and Meta refuses a mismatch with 132000. Read the count off that field, never off the one-line body preview, which is capped. Read-only, 0 credits. Needs Meta connected.',
+    description: 'The message templates on one WhatsApp Business Account with the REVIEW STATUS Meta actually holds for each. THE STATUS IS THE POINT: an APPROVED template is the only thing WhatsApp accepts outside the 24-hour customer-service window, and Meta’s own refusal for anything else says "the template does not exist in the specified language or the template has not been approved" — two completely different problems in one sentence. Each row also reports its LANGUAGE, because Meta treats en and en_US as different templates and sending against the wrong one is refused as if it were unapproved. Each row also reports the VARIABLES the template carries — the distinct {{1}}, {{2}} placeholders per component, with the total — because send_whatsapp_message must supply EXACTLY that many and Meta refuses a mismatch with 132000. Read the count off that field, never off the one-line body preview, which is capped. Read-only, free. Needs Meta connected.',
     inputSchema: {
       wabaId: z.string().optional().describe('the WhatsApp Business Account id, from list_whatsapp_accounts. Optional when exactly one account is shared with this profile; required when several are, and refused by name for one that is not shared'),
       name: z.string().optional().describe('filter to one template name (Meta matches it exactly)'),
@@ -9018,7 +9037,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     const d = await apiPost('/api/schedule', { ...rest, ...(channelOptions || {}) });
     if (a.brands != null && a.brands !== '' && !a.draft) return ok(d.note || 'Done.', d);
     if (a.draft === true) return ok(`${d.note || `Saved as draft ${d.draft?.id}.`}`, { id: d.draft?.id, draft: d.draft, check: d.check });
-    if (a.dryRun === true) return ok(`${d.ok ? 'PASSES' : 'WOULD BE REFUSED'}: ${d.note}`, d);
+    if (a.dryRun === true) return ok(`${d.verdict || (d.ok ? 'PASSES' : 'WOULD BE REFUSED')}: ${d.note}`, d);
     return ok(`Scheduled for ${d.goesOut ? `${d.goesOut} (${d.at})` : d.at} → ${(d.channels || []).join(', ')}. It is NOT posted yet; Hermoso publishes it at that time (id ${d.id}).${a.visibility && a.visibility !== 'public' ? ` Visibility: ${a.visibility} (as asked) — it will NOT be publicly live.` : (d.approval === 'pending' ? ' It WAITS FOR AN ADMIN’S APPROVAL, then goes LIVE publicly.' : ' It will go LIVE publicly.')}${d.note ? ` ${d.note}` : ''}`, d);
   }));
   server.registerTool('manage_post_drafts', {
@@ -9081,9 +9100,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('validate_post', {
     title: 'Check a post before publishing',
-    description: 'Check a post BEFORE it is scheduled or published, and store nothing: (1) each caption’s length per channel against the limit Hermoso and the platform refuse on, plus X’s own weighted count (a link counts 23, an emoji 2) and whether it fits X’s 280 without Premium; (2) every media URL fetched the way a post fetches it, its bytes identified (a real image or video, never trusting the file name), measured (size, width, height, aspect, duration) and flagged when it cannot be decoded; (3) the whole schedule_post check run at `at` (default an hour from now): channels connected, which account, per-channel rules, photo shapes, the posting allowance. The answer is PASSES or the exact refusals schedule_post would give. Use it before a bulk schedule or when a user asks "will this work on Instagram?". Accepts every schedule_post argument: pass exactly what you will schedule. Free.',
+    description: 'Check a post BEFORE it is scheduled or published, and store nothing: (1) each caption’s length per channel against the limit Hermoso and the platform refuse on, plus X’s own weighted count (a link counts 23, an emoji 2) and whether it fits X’s 280 without Premium; (2) every media URL fetched the way a post fetches it, its bytes identified (a real image or video, never trusting the file name), measured (size, width, height, aspect, duration) and flagged when it cannot be decoded; (3) the whole schedule_post check run at `at` (default an hour from now): channels connected, which account, per-channel rules, photo shapes, the posting allowance. The answer is PASSES, the exact refusals schedule_post would give, or, when a channel is not connected, a PREVIEW of the post and what to connect. Use it before a bulk schedule or when a user asks "will this work on Instagram?". Accepts every schedule_post argument: pass exactly what you will schedule. Free.',
     inputSchema: z.object(validatePostShape(SCHEDULE_POST_INPUT, { ...MANAGE_BRAND })).passthrough(),
-    outputSchema: { ok: z.boolean().optional(), channels: z.array(z.any()).optional(), media: z.array(z.any()).optional(), pipeline: z.any().optional(), note: z.string().optional() },
+    outputSchema: { ok: z.boolean().optional(), verdict: z.string().optional(), preview: z.any().optional(), channels: z.array(z.any()).optional(), media: z.array(z.any()).optional(), pipeline: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => {
     const takes = [...new Set([...Object.keys(MANAGE_BRAND), ...validatePostArgNames(Object.keys(SCHEDULE_POST_INPUT))])];
@@ -9092,7 +9111,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     const { channelOptions, brand, ...rest } = a;
     const body = Object.fromEntries(Object.entries(rest).filter(([k]) => !stray.includes(k) && k !== 'context' && !k.startsWith('_')));
     const d = await apiPost('/api/schedule/validate', bodyBrand(a, { ...body, ...(channelOptions || {}) }));
-    return ok(`${stray.length && mode !== 'off' ? `${unknownArgsNote('validate_post', stray, takes)}\n` : ''}${d.ok ? 'PASSES' : 'WOULD BE REFUSED'}: ${d.note}`, d);
+    return ok(`${stray.length && mode !== 'off' ? `${unknownArgsNote('validate_post', stray, takes)}\n` : ''}${d.verdict || (d.ok ? 'PASSES' : 'WOULD BE REFUSED')}: ${d.note}`, d);
   }));
   server.registerTool('schedule_posts', {
     title: 'Schedule several posts at once',
@@ -9129,7 +9148,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_scheduled', {
     title: 'List scheduled and past posts',
-    description: 'Use this when the user asks what is scheduled, what already posted, or whether a post went out. Each fired item reports PER-CHANNEL outcomes (Instagram published, TikTok failed). Past items are one row per channel, not job runs (list_jobs). ONE CALL with `from` and `to` lists every post in them with counts per day; without dates, the next 25 queued and last 15 fired. It names the brand and dates and says what is left. Pass `id` for ONE post in full (every caption and setting, needed before reschedule_post replaces a caption map). NEEDS A NEW TIME: a post held (reconnect, approval, paused brand) over 24 hours past its time is never sent late; it waits as a dr_nt_… draft under needsNewTime. Tell the user, then reschedule_post it with `at`, or cancel_scheduled it. Read-only, 0 credits.',
+    description: 'Use this when the user asks what is scheduled, what already posted, or whether a post went out. Each fired item reports PER-CHANNEL outcomes (Instagram published, TikTok failed). Past items are one row per channel, not job runs (list_jobs). ONE CALL with `from` and `to` lists every post in them with counts per day; without dates, the next 25 queued and last 15 fired. It names the brand and dates and says what is left. Pass `id` for ONE post in full (every caption and setting, needed before reschedule_post replaces a caption map). NEEDS A NEW TIME: a post held (reconnect, approval, paused brand) over 24 hours past its time is never sent late; it waits as a dr_nt_… draft under needsNewTime. Tell the user, then reschedule_post it with `at`, or cancel_scheduled it. Read-only, free.',
     inputSchema: {
       brand: z.string().optional().describe('the profile to list, for this call only (id or exact name from list_brands); needed when it is not the pinned one. A name matching no profile, or two, is refused.'),
       id: z.string().optional().describe('a post id from this list, or the job_ id schedule_post gave: that post in full'),
@@ -10031,7 +10050,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channels');
   server.registerTool('list_pinterest_boards', {
     title: 'List Pinterest boards',
-    description: 'List the boards on the user’s connected Pinterest account — id, name, privacy and pin count. ALWAYS call this before post_to_pinterest and let the USER pick: Pinterest requires a board and Hermoso never chooses one for them. Read-only, 0 credits. Needs Pinterest connected (Connectors > Pinterest).',
+    description: 'List the boards on the user’s connected Pinterest account — id, name, privacy and pin count. ALWAYS call this before post_to_pinterest and let the USER pick: Pinterest requires a board and Hermoso never chooses one for them. Read-only, free. Needs Pinterest connected (Connectors > Pinterest).',
     inputSchema: { privacy: z.enum(['ALL', 'PUBLIC', 'PROTECTED', 'SECRET']).optional().describe('filter by board privacy; default is everything the connection can see') },
     outputSchema: { count: z.number().optional(), boards: z.array(z.object({ id: z.string().optional(), name: z.string().optional(), privacy: z.string().optional(), description: z.string().optional(), pins: z.number().nullable().optional(), followers: z.number().nullable().optional() })).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10043,7 +10062,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channel_admin');
   server.registerTool('pinterest_analytics', {
     title: 'Pinterest organic analytics',
-    description: 'ORGANIC Pinterest performance — impressions, saves, Pin clicks, outbound clicks and their rates, for the whole ACCOUNT, for the TOP PINS, for the TOP VIDEO PINS (with view-through and average watch time), or for ONE Pin. This is unpaid reach; paid Pinterest ads have their own report. Use scope:"top_pins" to answer "what is actually working on our Pinterest" — it ranks the account’s own Pins by whichever metric you sort on. NOTE Pinterest keeps only 90 DAYS of organic analytics and refuses a longer window, which is refused here with the reason rather than as an opaque error. A VIDEO Pin takes a different metric set from a static one (pass video:true for scope:"pin"). THERE IS NO BOARD ANALYTICS: Pinterest’s v5 API publishes no such endpoint, so board-level performance genuinely does not exist in any API — do not promise it. An unknown metric is refused by name, and a metric Pinterest omits from a row is MISSING data ("if a column has no value, it may not be returned"), never a measured zero. Read-only, 0 credits.',
+    description: 'ORGANIC Pinterest performance — impressions, saves, Pin clicks, outbound clicks and their rates, for the whole ACCOUNT, for the TOP PINS, for the TOP VIDEO PINS (with view-through and average watch time), or for ONE Pin. This is unpaid reach; paid Pinterest ads have their own report. Use scope:"top_pins" to answer "what is actually working on our Pinterest" — it ranks the account’s own Pins by whichever metric you sort on. NOTE Pinterest keeps only 90 DAYS of organic analytics and refuses a longer window, which is refused here with the reason rather than as an opaque error. A VIDEO Pin takes a different metric set from a static one (pass video:true for scope:"pin"). THERE IS NO BOARD ANALYTICS: Pinterest’s v5 API publishes no such endpoint, so board-level performance genuinely does not exist in any API — do not promise it. An unknown metric is refused by name, and a metric Pinterest omits from a row is MISSING data ("if a column has no value, it may not be returned"), never a measured zero. Read-only, free.',
     inputSchema: {
       scope: z.enum(['account', 'top_pins', 'top_video_pins', 'pin']).optional().describe('default account'),
       pinId: z.string().optional().describe('required for scope:"pin" — the id post_to_pinterest returned'),
@@ -10064,7 +10083,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('pinterest_trends', {
     title: 'Pinterest Trends',
-    description: 'What people are SEARCHING FOR on Pinterest right now — Pinterest Trends, from the connected Pinterest account (no ad account needed). kind:"keywords" (default): the top 50 trending searches in a market by trendType growing (rising fast this quarter), monthly, yearly or seasonal, filterable by interests, ages, genders and includeKeywords, each with week / month / year growth in search volume. kind:"topics": the featured trend topics with example Pins. kind:"product_categories": the fastest-growing SHOPPING categories (verticals FASHION / HOME_DECOR / BEAUTY). kind:"product_category_details": demographics and trend lines for named categories. Use it to plan seasonal content and Pin titles. Growth is relative search interest, never a count of people. Read-only, 0 credits.',
+    description: 'What people are SEARCHING FOR on Pinterest right now — Pinterest Trends, from the connected Pinterest account (no ad account needed). kind:"keywords" (default): the top 50 trending searches in a market by trendType growing (rising fast this quarter), monthly, yearly or seasonal, filterable by interests, ages, genders and includeKeywords, each with week / month / year growth in search volume. kind:"topics": the featured trend topics with example Pins. kind:"product_categories": the fastest-growing SHOPPING categories (verticals FASHION / HOME_DECOR / BEAUTY). kind:"product_category_details": demographics and trend lines for named categories. Use it to plan seasonal content and Pin titles. Growth is relative search interest, never a count of people. Read-only, free.',
     inputSchema: {
       kind: z.enum(['keywords', 'topics', 'product_categories', 'product_category_details']).optional().describe('what to list: keywords (default), topics, product_categories or product_category_details'),
       region: z.string().optional().describe('keywords: US, CA, DE, FR, ES, IT, DE+AT+CH, GB+IE, IT+ES+PT+GR+MT, PL+RO+HU+SK+CZ, SE+DK+FI+NO, NL+BE+LU, AR, BR, CO, MX, MX+AR+CO+CL, AU+NZ. topics / product categories: US, GB+IE, CA. Default US; "UK" means GB+IE.'),
@@ -10091,7 +10110,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   const pinBizAcct = z.string().optional().describe('optional — act as this ad account’s owner via Pinterest Business Access (must be shared with this profile)');
   server.registerTool('list_pinterest_catalogs', {
     title: 'Read the Pinterest product catalog',
-    description: 'Read the Pinterest product CATALOG side of the connected account — what a Shopping (CATALOG_SALES) campaign serves from. what: catalogs (default), feeds, feed (feedId), processing_results (feedId — did Pinterest ingest the feed, product counts, errors), item_issues (processingResultId — per-product problems), product_groups (optionally feedId / catalogId), product_counts or products (productGroupId), items_batch (batchId). Pinterest catalogs need a BUSINESS account with a claimed website. Read-only, 0 credits.',
+    description: 'Read the Pinterest product CATALOG side of the connected account — what a Shopping (CATALOG_SALES) campaign serves from. what: catalogs (default), feeds, feed (feedId), processing_results (feedId — did Pinterest ingest the feed, product counts, errors), item_issues (processingResultId — per-product problems), product_groups (optionally feedId / catalogId), product_counts or products (productGroupId), items_batch (batchId). Pinterest catalogs need a BUSINESS account with a claimed website. Read-only, free.',
     inputSchema: { what: z.enum(['catalogs', 'feeds', 'feed', 'processing_results', 'item_issues', 'product_groups', 'product_counts', 'products', 'items_batch']).optional().describe('which view to read; default catalogs'), catalogId: z.string().optional().describe('catalog id from what:catalogs, used with feeds and product groups'), feedId: z.string().optional().describe('feed id from what:feeds, used with feed, processing_results and product_groups'), processingResultId: z.string().optional().describe('processing result id from what:processing_results, used with item_issues'), productGroupId: z.string().optional().describe('product group id from what:product_groups, used with products and product_counts'), batchId: z.string().optional().describe('batch id returned by update_pinterest_catalog_items, used with items_batch'), adAccountId: pinBizAcct },
     outputSchema: { ok: z.boolean().optional(), what: z.string().optional(), count: z.number().nullable().optional(), catalogs: z.array(z.any()).optional(), feeds: z.array(z.any()).optional(), results: z.array(z.any()).optional(), issues: z.array(z.any()).optional(), productGroups: z.array(z.any()).optional(), data: z.any().optional(), batch: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10137,7 +10156,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/pinterest/product-group', a); return ok(d.note, d); }));
   server.registerTool('list_pinterest_board_sections', {
     title: 'List Pinterest board sections',
-    description: 'List the SECTIONS of a Pinterest board with their ids (the boardSectionId post_to_pinterest and save_pinterest_pin take), or with sectionId the Pins in one section. Read-only, 0 credits.',
+    description: 'List the SECTIONS of a Pinterest board with their ids (the boardSectionId post_to_pinterest and save_pinterest_pin take), or with sectionId the Pins in one section. Read-only, free.',
     inputSchema: { boardId: z.string().describe('from list_pinterest_boards'), sectionId: z.string().optional().describe('read the Pins in this section'), bookmark: z.string().optional().describe('the next page, from the last reply') },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), sections: z.array(z.any()).optional(), pins: z.array(z.any()).optional(), bookmark: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10151,7 +10170,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/pinterest/board-section', a); return ok(d.note, d); }));
   server.registerTool('pinterest_account_lists', {
     title: 'Pinterest followers, following and websites',
-    description: 'Read lists on the connected Pinterest account. what: followers, following, following_boards, websites (each site and whether it is claimed; a site that is not claimed explains a refused link) or website_verification (the code to put on a site to claim it). Claiming itself happens in Pinterest. Read-only, 0 credits.',
+    description: 'Read lists on the connected Pinterest account. what: followers, following, following_boards, websites (each site and whether it is claimed; a site that is not claimed explains a refused link) or website_verification (the code to put on a site to claim it). Claiming itself happens in Pinterest. Read-only, free.',
     inputSchema: { what: z.enum(['followers', 'following', 'following_boards', 'websites', 'website_verification']).describe('which list'), limit: z.number().optional().describe('up to 250 per page'), bookmark: z.string().optional().describe('the next page, from the last reply') },
     outputSchema: { ok: z.boolean().optional(), what: z.string().optional(), count: z.number().optional(), rows: z.array(z.any()).optional(), verification: z.any().optional(), bookmark: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10206,7 +10225,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channel_admin');
   server.registerTool('list_pinterest_pins', {
     title: 'List Pins on a Pinterest board',
-    description: 'The Pins on one of the account’s boards — or, with no boardId, the account’s own Pins across all of them. Each row carries the Pin id, title, description, destination link, alt text, board, creation date, and whether it HAS BEEN PROMOTED in an ad. THIS IS WHERE THE pinId EVERY OTHER PIN TOOL NEEDS COMES FROM: post_to_pinterest returns an id only at the instant it pins, so an agent that did not itself just pin had no way to name a Pin. Prefer passing a boardId — Pinterest’s own spec warns the account-wide listing has known timeouts. Read-only, 0 credits. Needs Pinterest connected.',
+    description: 'The Pins on one of the account’s boards — or, with no boardId, the account’s own Pins across all of them. Each row carries the Pin id, title, description, destination link, alt text, board, creation date, and whether it HAS BEEN PROMOTED in an ad. THIS IS WHERE THE pinId EVERY OTHER PIN TOOL NEEDS COMES FROM: post_to_pinterest returns an id only at the instant it pins, so an agent that did not itself just pin had no way to name a Pin. Prefer passing a boardId — Pinterest’s own spec warns the account-wide listing has known timeouts. Read-only, free. Needs Pinterest connected.',
     inputSchema: {
       ...MANAGE_BRAND,
       boardId: z.string().optional().describe('numeric board id from list_pinterest_boards — omit for the account’s own Pins across all boards'),
@@ -10281,9 +10300,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('pinterest_ads_async_report', {
     title: 'Pinterest deep (async) ad report',
-    description: 'The DEEP Pinterest ad report — Pinterest\u2019s ASYNCHRONOUS lane, which reaches 914 DAYS back (2.5 years) where pinterest_ads_report stops at 90, and carries roughly three times the metric columns (conversion, ROAS and cross-device families the quick report does not have). Use it for anything older than three months, and for revenue questions. Levels: ADVERTISER / CAMPAIGN / AD_GROUP / PIN_PROMOTION / KEYWORD / PRODUCT_GROUP / PRODUCT_ITEM plus their *_TARGETING twins. Pinterest generates it asynchronously, so this may come back pending:true with a token — CALL AGAIN WITH THAT TOKEN to pick it up, and never re-submit without it (a second submit generates a second report). Pinterest\u2019s own windows are enforced here with the reason rather than as an opaque 400: 914 days back over at most 186 days; at HOUR granularity 8 days back over 3; at a PRODUCT_ITEM level 92 back over 31. A finished report link is valid five minutes and the report one hour, so an EXPIRED status means run it again, not that anything failed. Read-only, 0 credits.',
+    description: 'The DEEP Pinterest ad report — Pinterest\u2019s ASYNCHRONOUS lane, which reaches 914 DAYS back (2.5 years) where pinterest_ads_report stops at 90, and carries roughly three times the metric columns (conversion, ROAS and cross-device families the quick report does not have). Use it for anything older than three months, and for revenue questions. Levels: ADVERTISER / CAMPAIGN / AD_GROUP / PIN_PROMOTION / KEYWORD / PRODUCT_GROUP / PRODUCT_ITEM plus their *_TARGETING twins. Pinterest generates it asynchronously, so this may come back pending:true with a token — CALL AGAIN WITH THAT TOKEN to pick it up, and never re-submit without it (a second submit generates a second report). Pinterest\u2019s own windows are enforced here with the reason rather than as an opaque 400: 914 days back over at most 186 days; at HOUR granularity 8 days back over 3; at a PRODUCT_ITEM level 92 back over 31. A finished report link is valid five minutes and the report one hour, so an EXPIRED status means run it again, not that anything failed. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id; omit when only one is shared with this profile'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       token: z.string().optional().describe('RESUME a pending report \u2014 pass the token back instead of re-submitting'),
       since: z.string().optional().describe('YYYY-MM-DD (default 30 days ago)'),
       until: z.string().optional().describe('YYYY-MM-DD (default today)'),
@@ -10305,9 +10324,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('pinterest_targeting_analytics', {
     title: 'Pinterest ads by audience segment',
-    description: 'WHICH AUDIENCE SEGMENT actually delivered on Pinterest — ad performance broken down by keyword, targeted interest, age bucket, gender, location, region, country, placement, app type, media type and more. targetingTypes is REQUIRED because it is what the report breaks down BY. scope:"account" covers the whole ad account; "campaign" / "adGroup" / "ad" each REQUIRE their own id list, because Pinterest publishes no all-of-them form at those levels — that is Pinterest\u2019s shape, not a limitation here. 90 days back in windows of at most 90 days, refused locally with the reason. An unknown targeting type is refused BY NAME; note Pinterest\u2019s four per-level enums differ slightly, so a value valid at one level can still be refused at another. Read-only, 0 credits.',
+    description: 'WHICH AUDIENCE SEGMENT actually delivered on Pinterest — ad performance broken down by keyword, targeted interest, age bucket, gender, location, region, country, placement, app type, media type and more. targetingTypes is REQUIRED because it is what the report breaks down BY. scope:"account" covers the whole ad account; "campaign" / "adGroup" / "ad" each REQUIRE their own id list, because Pinterest publishes no all-of-them form at those levels — that is Pinterest\u2019s shape, not a limitation here. 90 days back in windows of at most 90 days, refused locally with the reason. An unknown targeting type is refused BY NAME; note Pinterest\u2019s four per-level enums differ slightly, so a value valid at one level can still be refused at another. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id; omit when only one is shared with this profile'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       scope: z.enum(['account', 'campaign', 'adGroup', 'ad']).optional().describe('default account'),
       targetingTypes: z.array(z.string()).describe('REQUIRED \u2014 e.g. KEYWORD, AGE_BUCKET, GENDER, LOCATION, PLACEMENT, MEDIA_TYPE, TARGETED_INTEREST, PINNER_INTEREST, COUNTRY, REGION'),
       campaignIds: z.array(z.string()).optional().describe('campaign ids to report on; needed for scope campaign'),
@@ -10326,8 +10345,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('pinterest_audience_insights', {
     title: 'Pinterest audience insights',
-    description: 'WHO the Pinterest audience IS, rather than what it did — interest categories each carrying an affinity INDEX, plus demographics (ages, countries, devices, genders, metros). Three audiences: YOUR_TOTAL_AUDIENCE, YOUR_ENGAGED_AUDIENCE, and PINTEREST_TOTAL_AUDIENCE as the baseline to compare the other two against. This is an input to a creative brief, not a performance report. SAY THIS WHEN REPORTING: an affinity index is how much MORE likely this audience is to engage with a category than Pinterest\u2019s baseline — it is a comparison, never a count — and when Pinterest flags size_is_upper_bound the audience size is an upper bound, not a measurement. There is no date range: Pinterest returns its current snapshot and names the date it is for. Read-only, 0 credits.',
-    inputSchema: { adAccountId: z.string().optional().describe('Pinterest ad account id; omit when only one is shared with this profile'), insightType: z.enum(['YOUR_TOTAL_AUDIENCE', 'YOUR_ENGAGED_AUDIENCE', 'PINTEREST_TOTAL_AUDIENCE']).optional().describe('default YOUR_TOTAL_AUDIENCE') },
+    description: 'WHO the Pinterest audience IS, rather than what it did — interest categories each carrying an affinity INDEX, plus demographics (ages, countries, devices, genders, metros). Three audiences: YOUR_TOTAL_AUDIENCE, YOUR_ENGAGED_AUDIENCE, and PINTEREST_TOTAL_AUDIENCE as the baseline to compare the other two against. This is an input to a creative brief, not a performance report. SAY THIS WHEN REPORTING: an affinity index is how much MORE likely this audience is to engage with a category than Pinterest\u2019s baseline — it is a comparison, never a count — and when Pinterest flags size_is_upper_bound the audience size is an upper bound, not a measurement. There is no date range: Pinterest returns its current snapshot and names the date it is for. Read-only, free.',
+    inputSchema: { adAccountId: z.string().optional().describe('omit if only one is shared'), insightType: z.enum(['YOUR_TOTAL_AUDIENCE', 'YOUR_ENGAGED_AUDIENCE', 'PINTEREST_TOTAL_AUDIENCE']).optional().describe('default YOUR_TOTAL_AUDIENCE') },
     outputSchema: { ok: z.boolean().optional(), insightType: z.string().optional(), categories: z.number().optional(), data: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -10338,7 +10357,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Find Pinterest ad targeting options',
     description: 'THE IDS AN AD GROUP’S targetingSpec NEEDS. create_pinterest_ads_campaign and create_pinterest_ads_ad_group accept interests, locales, locations, age buckets and keywords — this is where those values come from, and guessing one is the worst option available: Pinterest ACCEPTS a well-formed but wrong interest id and the campaign then quietly targets the wrong people. Pass targetingType (INTEREST, GEO, LOCATION, LOCALE, AGE_BUCKET, GENDER, APPTYPE, KEYWORD, AUDIENCE_INCLUDE, AUDIENCE_EXCLUDE) and optionally `query` to narrow the list. INTERESTS ARE A TREE: pass interestId instead to drill into one and get its children, which is how you get from "Food" to something specific enough to target. Pinterest publishes no search parameter of its own, so `query` filters the full list HERE — the note says so, because a filter we applied is not a filter the vendor applied. Read-only, 0 credits, no new permission (it uses ads:read, already granted).',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id; omit when only one is shared with this profile'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       targetingType: z.enum(['APPTYPE', 'GENDER', 'LOCALE', 'AGE_BUCKET', 'LOCATION', 'GEO', 'INTEREST', 'KEYWORD', 'AUDIENCE_INCLUDE', 'AUDIENCE_EXCLUDE']).optional().describe('which catalog to list — required unless you pass interestId'),
       query: z.string().optional().describe('narrow the list to options mentioning this text (filtered here, not by Pinterest)'),
       interestId: z.string().optional().describe('drill INTO one interest and return its child interests — how you walk the interest tree'),
@@ -10353,7 +10372,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channels');
   server.registerTool('list_business_locations', {
     title: 'List Google business listings',
-    description: 'List the Google Business Profile listings SHARED WITH THIS PROFILE — id, title, address, website and Maps link. These are the only listings anything here can post to or read: one Google login often manages several businesses (an agency manages its clients’), and the user ticks which of them belong to this profile. Call this before posting whenever more than one is shared and let the USER pick: a Post on the wrong storefront is a public mistake Hermoso will not make for them. If nothing is shared, ask the user to choose — list_connector_accounts("google_business") then set_connector_accounts — and never name or guess a listing. Read-only, 0 credits. Needs Google Business Profile connected (Connectors > Google Business Profile).',
+    description: 'List the Google Business Profile listings SHARED WITH THIS PROFILE — id, title, address, website and Maps link. These are the only listings anything here can post to or read: one Google login often manages several businesses (an agency manages its clients’), and the user ticks which of them belong to this profile. Call this before posting whenever more than one is shared and let the USER pick: a Post on the wrong storefront is a public mistake Hermoso will not make for them. If nothing is shared, ask the user to choose — list_connector_accounts("google_business") then set_connector_accounts — and never name or guess a listing. Read-only, free. Needs Google Business Profile connected (Connectors > Google Business Profile).',
     inputSchema: {},
     outputSchema: { count: z.number().optional(), shared: z.number().optional(), missing: z.array(z.string()).optional(), locations: z.array(z.object({ id: z.string().optional(), account: z.string().optional(), accountName: z.string().optional(), title: z.string().optional(), address: z.string().optional(), website: z.string().optional(), phone: z.string().optional(), mapsUrl: z.string().optional(), canPost: z.boolean().optional() })).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10395,7 +10414,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channel_admin');
   server.registerTool('list_google_business_posts', {
     title: 'List Google Business Profile Posts',
-    description: 'List the Posts currently on the brand’s Google Business Profile listing — text, topic type, state (LIVE / PROCESSING / REJECTED / SCHEDULED / RECURRING), button and timestamps. Use it to see what is already showing before writing another, or to get the id of one to remove. Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'List the Posts currently on the brand’s Google Business Profile listing — text, topic type, state (LIVE / PROCESSING / REJECTED / SCHEDULED / RECURRING), button and timestamps. Use it to see what is already showing before writing another, or to get the id of one to remove. Read-only, free. Needs Google Business Profile connected.',
     inputSchema: { ...MANAGE_BRAND, locationId: z.string().optional().describe('which listing, from list_business_locations — only needed when there is more than one'), limit: z.number().optional().describe('how many to return, max 100 (default 20)') },
     outputSchema: { count: z.number().optional(), location: z.string().optional(), locationId: z.string().optional(), posts: z.array(z.object({ id: z.string().optional(), summary: z.string().optional(), topicType: z.string().optional(), state: z.string().nullable().optional(), url: z.string().nullable().optional(), cta: z.string().nullable().optional(), ctaUrl: z.string().nullable().optional(), createdAt: z.string().nullable().optional(), updatedAt: z.string().nullable().optional() })).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10441,7 +10460,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_google_business_reviews', {
     title: 'Read the reviews on a Google Business listing',
-    description: 'The reviews customers have left on the brand’s Google Business Profile listing — star rating, reviewer, the text, when it landed, and whether the business has replied. For a local business this is the highest-leverage surface there is: an unanswered review sits on the listing next to the ad you paid for. The reply says which ones have NO answer yet, so you can work the list rather than read it. Google reports the listing’s own average rating and total review count alongside the page — use those for "how are we doing", never a mean you computed over one page. An empty page is an empty PAGE, not proof the listing has no reviews. Read-only, 0 credits. Needs Google Business Profile connected; if Google has not enabled Business Profile API access for it, the error says so.',
+    description: 'The reviews customers have left on the brand’s Google Business Profile listing — star rating, reviewer, the text, when it landed, and whether the business has replied. For a local business this is the highest-leverage surface there is: an unanswered review sits on the listing next to the ad you paid for. The reply says which ones have NO answer yet, so you can work the list rather than read it. Google reports the listing’s own average rating and total review count alongside the page — use those for "how are we doing", never a mean you computed over one page. An empty page is an empty PAGE, not proof the listing has no reviews. Read-only, free. Needs Google Business Profile connected; if Google has not enabled Business Profile API access for it, the error says so.',
     inputSchema: {
       locationId: z.string().optional().describe('which listing — omit when only one is shared with this profile'),
       limit: z.number().optional().describe('1–50, default 20'),
@@ -10469,7 +10488,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => ok((await apiPost('/api/google-business/review-reply', a)).note)));
   server.registerTool('list_google_business_questions', {
     title: 'Read the Q&A on a Google Business listing',
-    description: 'The questions the public has asked on the brand’s Google Business Profile listing, with the answers so far and how many people upvoted each question. Unanswered questions sit publicly on the listing and are read as "this business does not respond" — the reply names the ones with no answer at all. Read-only, 0 credits. Needs Google Business Profile connected and the project approved.',
+    description: 'The questions the public has asked on the brand’s Google Business Profile listing, with the answers so far and how many people upvoted each question. Unanswered questions sit publicly on the listing and are read as "this business does not respond" — the reply names the ones with no answer at all. Read-only, free. Needs Google Business Profile connected and the project approved.',
     inputSchema: { locationId: z.string().optional().describe('listing id from list_business_locations; omit when only one is shared'), limit: z.number().optional().describe('1–20, default 10'), pageToken: z.string().optional().describe('next page token from the previous reply') },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), questions: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10492,7 +10511,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => ok((await apiPost('/api/google-business/answer', a)).note)));
   server.registerTool('google_business_insights', {
     title: 'Google Business Profile performance',
-    description: 'How the brand’s Google Business Profile listing actually performed — impressions on Google Search and Maps (desktop and mobile), calls, website clicks, direction requests, messages and bookings — over the last N days. For a local business this is the real-world demand signal, and it is the number an ad campaign should be judged against. NOTE: Google discontinued PER-POST insights in February 2023 and published no replacement, so these are listing-level figures and per-post performance genuinely does not exist in any API — do not promise it. Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'How the brand’s Google Business Profile listing actually performed — impressions on Google Search and Maps (desktop and mobile), calls, website clicks, direction requests, messages and bookings — over the last N days. For a local business this is the real-world demand signal, and it is the number an ad campaign should be judged against. NOTE: Google discontinued PER-POST insights in February 2023 and published no replacement, so these are listing-level figures and per-post performance genuinely does not exist in any API — do not promise it. Read-only, free. Needs Google Business Profile connected.',
     inputSchema: {
       locationId: z.string().optional().describe('which listing, from list_business_locations'),
       days: z.number().optional().describe('how many days back, default 30'),
@@ -10506,7 +10525,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('get_business_location', {
     title: 'Read a Google Business Profile listing',
-    description: 'Read everything Google holds on one of the brand’s Google Business Profile listings — business name, address, phone numbers, website, categories, description, regular and special hours, service area, labels, store code, open state, and whether the listing can carry a Post at all. This is the listing AS THE MERCHANT LAST SET IT, which is exactly what update_business_location edits; it can differ from what Google Maps shows today, because Google and the public can suggest changes on top. Call it before offering to change anything, and to answer “what does our Google listing actually say?”. Read-only, 0 credits. Needs Google Business Profile connected (Connectors > Google Business Profile).',
+    description: 'Read everything Google holds on one of the brand’s Google Business Profile listings — business name, address, phone numbers, website, categories, description, regular and special hours, service area, labels, store code, open state, and whether the listing can carry a Post at all. This is the listing AS THE MERCHANT LAST SET IT, which is exactly what update_business_location edits; it can differ from what Google Maps shows today, because Google and the public can suggest changes on top. Call it before offering to change anything, and to answer “what does our Google listing actually say?”. Read-only, free. Needs Google Business Profile connected (Connectors > Google Business Profile).',
     inputSchema: { locationId: z.string().optional().describe('which listing, e.g. \'locations/123\' from list_business_locations — only needed when more than one is shared with this profile') },
     outputSchema: { locationId: z.string().optional(), account: z.string().optional(), title: z.string().optional(), readMask: z.string().optional(), location: z.record(z.any()).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10640,7 +10659,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('search_google_listings', {
     title: 'Find a business already on Google',
-    description: 'Search GOOGLE MAPS for listings that match a business, to check whether it already exists before creating a new Business Profile listing (a duplicate gets suspended). Pass exactly one of query (free text, e.g. "Blue Bottle Coffee Oakland") or location (a partial listing with at least title, plus storefrontAddress for a precise match). At most 10 matches, no paging. A match with claimed:true is already managed by someone: send the owner to its requestAdminRightsUri instead of creating a duplicate. Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'Search GOOGLE MAPS for listings that match a business, to check whether it already exists before creating a new Business Profile listing (a duplicate gets suspended). Pass exactly one of query (free text, e.g. "Blue Bottle Coffee Oakland") or location (a partial listing with at least title, plus storefrontAddress for a precise match). At most 10 matches, no paging. A match with claimed:true is already managed by someone: send the owner to its requestAdminRightsUri instead of creating a duplicate. Read-only, free. Needs Google Business Profile connected.',
     inputSchema: {
       query: z.string().optional().describe('free text: the business name and city'),
       location: z.record(z.any()).optional().describe('a partial listing: {title, storefrontAddress:{regionCode, addressLines, locality, postalCode}}'),
@@ -10677,7 +10696,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a = {}) => { const d = await apiPost('/api/google-business/create-location', a); return ok(d.note, d); }));
   server.registerTool('google_business_account', {
     title: 'Google Business Profile account for a listing',
-    description: 'Read the Google Business Profile ACCOUNT that owns one of the brand’s listings — the account name, its type (a personal Google account, a location group, a user group or an organization), the connected user’s role on it (primary owner / owner / manager / site manager), the account’s verification state and the permission level. Use it to answer “can we actually edit this listing?” and “whose account is it on?” before offering an edit that Google would refuse anyway. It reads exactly ONE account — the parent of a listing already shared with this profile — and never lists the other accounts the connected Google login can reach; that roster belongs to the account picker (list_connector_accounts). Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'Read the Google Business Profile ACCOUNT that owns one of the brand’s listings — the account name, its type (a personal Google account, a location group, a user group or an organization), the connected user’s role on it (primary owner / owner / manager / site manager), the account’s verification state and the permission level. Use it to answer “can we actually edit this listing?” and “whose account is it on?” before offering an edit that Google would refuse anyway. It reads exactly ONE account — the parent of a listing already shared with this profile — and never lists the other accounts the connected Google login can reach; that roster belongs to the account picker (list_connector_accounts). Read-only, free. Needs Google Business Profile connected.',
     inputSchema: { locationId: z.string().optional().describe('which listing, from list_business_locations — only needed when more than one is shared with this profile') },
     outputSchema: { id: z.string().optional(), accountName: z.string().optional(), type: z.string().nullable().optional(), role: z.string().nullable().optional(), permissionLevel: z.string().nullable().optional(), verificationState: z.string().nullable().optional(), vettedState: z.string().nullable().optional(), accountNumber: z.string().optional(), organizationName: z.string().optional(), location: z.string().optional(), locationId: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10742,7 +10761,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_youtube_videos', {
     title: 'List the brand’s own YouTube uploads',
-    description: 'List the connected channel’s OWN recent uploads — video id, title, publish date, privacy and thumbnail (plus shortsThumbnail, 9:16, when YouTube serves one) — so you can resolve a video WITHOUT asking the user for a link. Call this whenever the user names a video loosely ("my latest", "the shorts one", part of a title) and match it yourself; only ask them when two titles are genuinely ambiguous. This is the tool that gets you the videoId every other YouTube tool needs — youtube_channel returns counts only, and search_youtube searches the PUBLIC index, not your uploads. Includes UNLISTED and PRIVATE videos, which are invisible to any public search. Read-only, 0 credits. Needs a connected YouTube channel.',
+    description: 'List the connected channel’s OWN recent uploads — video id, title, publish date, privacy and thumbnail (plus shortsThumbnail, 9:16, when YouTube serves one) — so you can resolve a video WITHOUT asking the user for a link. Call this whenever the user names a video loosely ("my latest", "the shorts one", part of a title) and match it yourself; only ask them when two titles are genuinely ambiguous. This is the tool that gets you the videoId every other YouTube tool needs — youtube_channel returns counts only, and search_youtube searches the PUBLIC index, not your uploads. Includes UNLISTED and PRIVATE videos, which are invisible to any public search. Read-only, free. Needs a connected YouTube channel.',
     inputSchema: { ...MANAGE_BRAND, limit: z.number().optional().describe('how many recent uploads to return (default 25, max 50)') },
     outputSchema: { videos: z.array(z.object({ videoId: z.string().optional(), title: z.string().optional(), publishedAt: z.string().optional(), privacy: z.string().optional(), url: z.string().optional(), thumbnail: z.string().nullable().optional(), shortsThumbnail: z.string().optional() })).optional(), count: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10753,7 +10772,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('youtube_video_insights', {
     title: 'Performance of one of your YouTube videos',
-    description: 'Per-VIDEO performance for a video on the connected channel — views, estimated minutes watched, average view duration, average view PERCENTAGE (the retention number that tells you whether the hook held), likes, comments, shares and subscribers gained. Use it for "how did that video do", "which upload performed best", or to judge an ad before spending more behind it. youtube_channel only returns channel-wide totals and cannot answer this. Defaults to the last 28 days; pass startDate/endDate (YYYY-MM-DD) for another window. Read-only, 0 credits. Needs a connected YouTube channel.',
+    description: 'Per-VIDEO performance for a video on the connected channel — views, estimated minutes watched, average view duration, average view PERCENTAGE (the retention number that tells you whether the hook held), likes, comments, shares and subscribers gained. Use it for "how did that video do", "which upload performed best", or to judge an ad before spending more behind it. youtube_channel only returns channel-wide totals and cannot answer this. Defaults to the last 28 days; pass startDate/endDate (YYYY-MM-DD) for another window. Read-only, free. Needs a connected YouTube channel.',
     inputSchema: { ...MANAGE_BRAND, videoId: z.string().describe('the YouTube video id (the v= part of the watch URL, or the videoId returned by post_to_youtube)'), startDate: z.string().optional().describe('YYYY-MM-DD, default 28 days ago'), endDate: z.string().optional().describe('YYYY-MM-DD, default today') },
     outputSchema: { videoId: z.string().optional(), startDate: z.string().optional(), endDate: z.string().optional(), views: z.number().optional(), engagedViews: z.number().optional(), estimatedMinutesWatched: z.number().optional(), averageViewDuration: z.number().optional(), averageViewPercentage: z.number().optional(), likes: z.number().optional(), comments: z.number().optional(), shares: z.number().optional(), subscribersGained: z.number().optional(), url: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10763,7 +10782,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('youtube_channel_report', {
     title: 'YouTube analytics broken down by dimension',
-    description: 'The YouTube Analytics reports that say WHERE views came from, WHO watched and WHERE they stopped watching — the questions youtube_channel (totals) and youtube_video_insights (one video, flat) cannot answer. Pick a report: day / month (time series) · country / province (US states) / city / dma (geography) · trafficSource (search vs browse vs suggested vs shorts feed vs external — the single most useful one for judging a thumbnail and title) · trafficSourceDetail (the actual search terms, inside ONE source — pass parent, e.g. "YT_SEARCH") · playbackLocation / playbackLocationDetail (which sites embedded it) · device / operatingSystem · demographics (age + gender) · sharingService · subscribedStatus · audienceRetention (the drop-off CURVE, 100 points across ONE video — the read that tells you whether the hook held and exactly when people left) · topVideos (the channel’s best in the window) · contentType (SHORTS vs long-form vs live; contentType:"shorts" narrows most reports to Shorts, and engagedViews — views past the first frame — is the honest Shorts number). Scope it to one or more videoIds, or omit for the whole channel. An unknown report name is refused WITH the list rather than quietly swapped. TWO THINGS TO SAY OUT LOUD WHEN REPORTING: demographics returns viewerPercentage and NOTHING else — YouTube publishes no absolute demographic counts, so never convert it into a number of viewers — and a capped report (city 250, topVideos 200, the *Detail reports 25) is the TOP N, not the whole set. Zero rows means missing data for that window, never zero views. Read-only, 0 credits.',
+    description: 'The YouTube Analytics reports that say WHERE views came from, WHO watched and WHERE they stopped watching — the questions youtube_channel (totals) and youtube_video_insights (one video, flat) cannot answer. Pick a report: day / month (time series) · country / province (US states) / city / dma (geography) · trafficSource (search vs browse vs suggested vs shorts feed vs external — the single most useful one for judging a thumbnail and title) · trafficSourceDetail (the actual search terms, inside ONE source — pass parent, e.g. "YT_SEARCH") · playbackLocation / playbackLocationDetail (which sites embedded it) · device / operatingSystem · demographics (age + gender) · sharingService · subscribedStatus · audienceRetention (the drop-off CURVE, 100 points across ONE video — the read that tells you whether the hook held and exactly when people left) · topVideos (the channel’s best in the window) · contentType (SHORTS vs long-form vs live; contentType:"shorts" narrows most reports to Shorts, and engagedViews — views past the first frame — is the honest Shorts number). Scope it to one or more videoIds, or omit for the whole channel. An unknown report name is refused WITH the list rather than quietly swapped. TWO THINGS TO SAY OUT LOUD WHEN REPORTING: demographics returns viewerPercentage and NOTHING else — YouTube publishes no absolute demographic counts, so never convert it into a number of viewers — and a capped report (city 250, topVideos 200, the *Detail reports 25) is the TOP N, not the whole set. Zero rows means missing data for that window, never zero views. Read-only, free.',
     inputSchema: {
       report: z.enum(['day', 'month', 'country', 'province', 'city', 'dma', 'trafficSource', 'trafficSourceDetail', 'playbackLocation', 'playbackLocationDetail', 'device', 'operatingSystem', 'demographics', 'sharingService', 'subscribedStatus', 'audienceRetention', 'topVideos', 'contentType']).optional().describe('which report (default day); contentType = Shorts vs long-form vs live'),
       contentType: z.enum(['shorts', 'videoOnDemand', 'liveStream', 'story']).optional().describe('keep only this type (videoOnDemand = long-form) — any report except topVideos, the *Detail reports and audienceRetention'),
@@ -10782,7 +10801,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('youtube_bulk_report', {
     title: 'YouTube bulk report (thumbnail CTR, cards, end screens)',
-    description: 'THE ONLY PLACE YOUTUBE PUBLISHES THUMBNAIL IMPRESSIONS AND THUMBNAIL CTR. This is a different API from youtube_channel_report — YouTube\u2019s bulk Reporting API — and for a product that generates thumbnails it is the number that says whether the thumbnail actually worked. Reports: thumbnails (impressions + CTR per video per day) \u00b7 thumbnails_by_source (the same, split by traffic source, traffic source DETAIL, device and OS) \u00b7 cards (per-card impressions, clicks and click rate by card_id) \u00b7 end_screens (per end-screen element) \u00b7 traffic_source (with the UNCAPPED traffic_source_detail — youtube_channel_report caps that at 25 rows) \u00b7 basic. IT IS SCHEDULED, NOT ON-DEMAND, AND THIS IS THE ONE THING YOU MUST EXPLAIN TO THE USER: the first call SCHEDULES a job and returns NO DATA. YouTube then writes one CSV per 24-hour Pacific day — the first within 48 hours — plus a backfill of the 30 days before scheduling, and files expire after 60 days. It can NEVER answer about a period before the job existed, so "we have no thumbnail history yet" is a real and correct answer on day one. An unknown report name is refused with the list. Zero rows means missing data for that window, never zero impressions. Read-only, 0 credits.',
+    description: 'THE ONLY PLACE YOUTUBE PUBLISHES THUMBNAIL IMPRESSIONS AND THUMBNAIL CTR. This is a different API from youtube_channel_report — YouTube\u2019s bulk Reporting API — and for a product that generates thumbnails it is the number that says whether the thumbnail actually worked. Reports: thumbnails (impressions + CTR per video per day) \u00b7 thumbnails_by_source (the same, split by traffic source, traffic source DETAIL, device and OS) \u00b7 cards (per-card impressions, clicks and click rate by card_id) \u00b7 end_screens (per end-screen element) \u00b7 traffic_source (with the UNCAPPED traffic_source_detail — youtube_channel_report caps that at 25 rows) \u00b7 basic. IT IS SCHEDULED, NOT ON-DEMAND, AND THIS IS THE ONE THING YOU MUST EXPLAIN TO THE USER: the first call SCHEDULES a job and returns NO DATA. YouTube then writes one CSV per 24-hour Pacific day — the first within 48 hours — plus a backfill of the 30 days before scheduling, and files expire after 60 days. It can NEVER answer about a period before the job existed, so "we have no thumbnail history yet" is a real and correct answer on day one. An unknown report name is refused with the list. Zero rows means missing data for that window, never zero impressions. Read-only, free.',
     inputSchema: {
       report: z.enum(['thumbnails', 'thumbnails_by_source', 'cards', 'end_screens', 'traffic_source', 'basic']).optional().describe('default thumbnails'),
       days: z.number().optional().describe('how many recent daily files to read (1\u201314, default 7)'),
@@ -10798,7 +10817,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_youtube_report_jobs', {
     title: 'List YouTube bulk reporting jobs',
-    description: 'The YouTube BULK reporting jobs running on this channel — which report each one generates, its report type id, and when it was scheduled. Call this to find out whether thumbnail-CTR history is already accumulating, and since when, BEFORE promising a user a number: the bulk API can only answer about days after a job existed. Read-only, 0 credits.',
+    description: 'The YouTube BULK reporting jobs running on this channel — which report each one generates, its report type id, and when it was scheduled. Call this to find out whether thumbnail-CTR history is already accumulating, and since when, BEFORE promising a user a number: the bulk API can only answer about days after a job existed. Read-only, free.',
     inputSchema: {},
     outputSchema: { count: z.number().optional(), jobs: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10903,7 +10922,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_youtube_comments', {
     title: 'Read comments on one of your YouTube videos',
-    description: 'Read the comments under a video on the connected channel — the questions, objections and exact wording real viewers use. Same raw material for ad copy that list_meta_comments gives you on Meta. Returns author, text, like count, timestamp, reply count and comment id, newest first — plus `imageUrl` when a viewer attached an image or GIF to the comment (a signed YouTube link that expires six hours after the read, so download it then if it needs keeping). Read-only, 0 credits. Needs a connected YouTube channel.',
+    description: 'Read the comments under a video on the connected channel — the questions, objections and exact wording real viewers use. Same raw material for ad copy that list_meta_comments gives you on Meta. Returns author, text, like count, timestamp, reply count and comment id, newest first — plus `imageUrl` when a viewer attached an image or GIF to the comment (a signed YouTube link that expires six hours after the read, so download it then if it needs keeping). Read-only, free. Needs a connected YouTube channel.',
     inputSchema: { videoId: z.string().describe('the YouTube video id'), limit: z.number().optional().describe('max comments, default 25, cap 100'), since: SINCE_ARG },
     outputSchema: { videoId: z.string().optional(), count: z.number().optional(), comments: z.array(z.object({ id: z.string().optional(), author: z.string().optional(), authorChannelId: z.string().optional(), byConnectedChannel: z.string().optional(), text: z.string().optional(), likes: z.number().optional(), at: z.string().optional(), replies: z.number().optional(), imageUrl: z.string().optional() })).optional(), authorshipNote: z.string().optional(), imageUrlNote: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -10935,7 +10954,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_youtube_playlists', {
     title: 'List the channel’s playlists (and what is in one)',
-    description: 'List the playlists on the connected YouTube channel — id, title, description, privacy and video count. Pass a playlistId to get that ONE playlist plus its entries in order. IMPORTANT: each entry carries BOTH a `videoId` and an `itemId`; `itemId` is the playlist-ENTRY id and is what manage_youtube_playlist_items needs to remove or re-order a row, because one video can appear in a playlist more than once so a videoId does not identify the entry. Read-only, 0 credits. Needs a connected YouTube channel.',
+    description: 'List the playlists on the connected YouTube channel — id, title, description, privacy and video count. Pass a playlistId to get that ONE playlist plus its entries in order. IMPORTANT: each entry carries BOTH a `videoId` and an `itemId`; `itemId` is the playlist-ENTRY id and is what manage_youtube_playlist_items needs to remove or re-order a row, because one video can appear in a playlist more than once so a videoId does not identify the entry. Read-only, free. Needs a connected YouTube channel.',
     inputSchema: { playlistId: z.string().optional().describe('one playlist to open, with its entries. Omit to list the channel’s playlists.'), limit: z.number().optional().describe('max rows, default 25, cap 50 (YouTube’s own maximum)'), pageToken: z.string().optional().describe('nextPageToken from a previous call') },
     outputSchema: { playlists: z.array(z.object({ playlistId: z.string().optional(), title: z.string().optional(), description: z.string().optional(), privacy: z.string().optional(), itemCount: z.number().optional(), url: z.string().optional() })).optional(), count: z.number().optional(), playlistId: z.string().optional(), title: z.string().optional(), privacy: z.string().optional(), itemCount: z.number().optional(), items: z.array(z.object({ itemId: z.string().optional(), videoId: z.string().optional(), title: z.string().optional(), position: z.number().optional(), privacy: z.string().optional() })).optional(), itemsReturned: z.number().optional(), nextPageToken: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -11002,7 +11021,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_youtube_captions', {
     title: 'List (and read) a video’s caption tracks',
-    description: 'List the caption/subtitle tracks on one of the connected channel’s videos, and optionally DOWNLOAD one as text. A caption TRACK is not the same thing as burned-in captions: a track is what YouTube indexes the video by, what a viewer toggles on, and what accessibility depends on. Each row says whether YouTube generated it automatically (`isAutoGenerated`, trackKind ASR) — those are read-only and cannot be edited or deleted. Downloading is also the fastest way to get an existing video’s full script back for repurposing. Read-only, 0 credits. Needs a connected YouTube channel.',
+    description: 'List the caption/subtitle tracks on one of the connected channel’s videos, and optionally DOWNLOAD one as text. A caption TRACK is not the same thing as burned-in captions: a track is what YouTube indexes the video by, what a viewer toggles on, and what accessibility depends on. Each row says whether YouTube generated it automatically (`isAutoGenerated`, trackKind ASR) — those are read-only and cannot be edited or deleted. Downloading is also the fastest way to get an existing video’s full script back for repurposing. Read-only, free. Needs a connected YouTube channel.',
     inputSchema: { videoId: z.string().describe('the YouTube video id — captions are listed per video'), download: z.string().optional().describe('a captionId or a language code to also download as text'), format: z.enum(['srt', 'vtt', 'sbv']).optional().describe('download format, default srt') },
     outputSchema: { videoId: z.string().optional(), count: z.number().optional(), captions: z.array(z.object({ captionId: z.string().optional(), language: z.string().optional(), name: z.string().optional(), trackKind: z.string().optional(), isAutoGenerated: z.boolean().optional(), isDraft: z.boolean().optional(), status: z.string().optional() })).optional(), downloaded: z.object({ captionId: z.string().optional(), language: z.string().optional(), format: z.string().optional(), text: z.string().optional(), truncated: z.boolean().optional() }).optional(), downloadError: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -11027,7 +11046,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/youtube/moderate-comment', a); return ok(d.note, d); }));
   server.registerTool('list_youtube_categories', {
     title: 'List the video categories you can publish under',
-    description: 'List the video categories YouTube will accept on an upload in a given country. post_to_youtube takes a `categoryId` and this is the only way to discover a valid one — the id set AND the names differ by country, which is why regionCode is required rather than defaulted. Categories YouTube marks not-assignable are filtered out by default because an upload using one is refused. Read-only, 0 credits. Needs a connected YouTube channel.',
+    description: 'List the video categories YouTube will accept on an upload in a given country. post_to_youtube takes a `categoryId` and this is the only way to discover a valid one — the id set AND the names differ by country, which is why regionCode is required rather than defaulted. Categories YouTube marks not-assignable are filtered out by default because an upload using one is refused. Read-only, free. Needs a connected YouTube channel.',
     inputSchema: { regionCode: z.string().describe('ISO 3166-1 alpha-2 country code — US, GB, DE. YouTube’s category ids differ by country, so this cannot be guessed.'), includeUnassignable: z.boolean().optional().describe('also return categories YouTube will refuse on upload (default false)') },
     outputSchema: { regionCode: z.string().optional(), count: z.number().optional(), categories: z.array(z.object({ categoryId: z.string().optional(), title: z.string().optional(), assignable: z.boolean().optional() })).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -11037,7 +11056,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('google_business_search_keywords', {
     title: 'What people searched to find this business',
-    description: 'The actual search terms people typed on Google Search and Maps before this business listing appeared — the only keyword data a local business gets for free, and the direct input to their Google Ads keyword set, page titles and profile description. google_business_insights answers HOW MANY people found the listing; this answers WHICH WORDS they used. Warning: LOW-VOLUME TERMS ARE SUPPRESSED: Google withholds an exact count for them and returns only an upper bound, so those rows come back with impressions=null and below=<threshold>. Report those as “fewer than N” — NEVER as zero and never as the threshold itself, both of which are numbers a marketer would act on and neither is true. Counts are UNIQUE USERS per month summed across the window, not impressions; the two are not comparable. Google keeps roughly 12 months of history. Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'The actual search terms people typed on Google Search and Maps before this business listing appeared — the only keyword data a local business gets for free, and the direct input to their Google Ads keyword set, page titles and profile description. google_business_insights answers HOW MANY people found the listing; this answers WHICH WORDS they used. Warning: LOW-VOLUME TERMS ARE SUPPRESSED: Google withholds an exact count for them and returns only an upper bound, so those rows come back with impressions=null and below=<threshold>. Report those as “fewer than N” — NEVER as zero and never as the threshold itself, both of which are numbers a marketer would act on and neither is true. Counts are UNIQUE USERS per month summed across the window, not impressions; the two are not comparable. Google keeps roughly 12 months of history. Read-only, free. Needs Google Business Profile connected.',
     inputSchema: { locationId: z.string().optional().describe('which listing, when the profile has more than one (list_business_locations)'), months: z.number().optional().describe('how many whole months back, default 3, cap 12. The current month is excluded because it is always partial.'), limit: z.number().optional().describe('max terms, default 100, which is also Google’s maximum'), pageToken: z.string().optional().describe('nextPageToken from a previous call') },
     outputSchema: { location: z.string().optional(), locationId: z.string().optional(), from: z.string().optional(), to: z.string().optional(), months: z.number().optional(), count: z.number().optional(), keywords: z.array(z.object({ keyword: z.string().optional(), impressions: z.number().nullable().optional(), suppressed: z.boolean().optional(), below: z.number().nullable().optional(), display: z.string().optional() })).optional(), nextPageToken: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -11047,7 +11066,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_bluesky_posts', {
     title: "List the brand's own Bluesky posts",
-    description: "The brand's OWN recent Bluesky posts, newest first — and THIS is where the at:// AT-URI every other Bluesky tool needs comes from. bluesky_post_metrics and delete_bluesky_post both address a post by AT-URI, so without this the only way to hold one was to have just published it in the same conversation; an agent reviewing past work had no way to name anything. Each row carries the text, when it went out, its web URL, its live like/repost/reply/quote/bookmark counts, and whether it is a REPOST of someone else's post or a reply — a repost is not the brand's own creative and must not be reported as its performance. Optional filter: posts_no_replies, posts_with_media, posts_with_replies, posts_and_author_threads (an unknown one is refused by name). Bluesky publishes NO impression or view count in any lexicon, so these are counts with no denominator and no engagement rate can be computed from them. Read-only, 0 credits.",
+    description: "The brand's OWN recent Bluesky posts, newest first — and THIS is where the at:// AT-URI every other Bluesky tool needs comes from. bluesky_post_metrics and delete_bluesky_post both address a post by AT-URI, so without this the only way to hold one was to have just published it in the same conversation; an agent reviewing past work had no way to name anything. Each row carries the text, when it went out, its web URL, its live like/repost/reply/quote/bookmark counts, and whether it is a REPOST of someone else's post or a reply — a repost is not the brand's own creative and must not be reported as its performance. Optional filter: posts_no_replies, posts_with_media, posts_with_replies, posts_and_author_threads (an unknown one is refused by name). Bluesky publishes NO impression or view count in any lexicon, so these are counts with no denominator and no engagement rate can be computed from them. Read-only, free.",
     inputSchema: {
       ...MANAGE_BRAND,
       limit: z.number().optional().describe('how many posts, 1–100 (default 25). 100 is Bluesky\'s own maximum.'),
@@ -11472,7 +11491,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/linkedin/events/update', a); return ok(d.note, d); }));
   server.registerTool('list_linkedin_events', {
     title: 'List a LinkedIn Page\u2019s events',
-    description: 'The events a LinkedIn company Page is organizing \u2014 name, link, start and end times, online or in-person, visibility and lifecycle state. LinkedIn is the one channel where an event is a first-class object rather than a post about one, so this is how you see what a B2B brand actually has scheduled (webinars, launches, live sessions) and pair it with the posts promoting it. Only Pages the user has SHARED with this profile are readable. Warning: Needs LinkedIn\'s Events permission. If LinkedIn has not enabled it for this app the tool says so; and because LinkedIn grants permissions at authorise time and never retroactively, a LinkedIn connection made before it was enabled must RECONNECT once. The tool tells you which of those two applies rather than failing generically. Read-only, 0 credits. Needs LinkedIn connected.',
+    description: 'The events a LinkedIn company Page is organizing \u2014 name, link, start and end times, online or in-person, visibility and lifecycle state. LinkedIn is the one channel where an event is a first-class object rather than a post about one, so this is how you see what a B2B brand actually has scheduled (webinars, launches, live sessions) and pair it with the posts promoting it. Only Pages the user has SHARED with this profile are readable. Warning: Needs LinkedIn\'s Events permission. If LinkedIn has not enabled it for this app the tool says so; and because LinkedIn grants permissions at authorise time and never retroactively, a LinkedIn connection made before it was enabled must RECONNECT once. The tool tells you which of those two applies rather than failing generically. Read-only, free. Needs LinkedIn connected.',
     inputSchema: {
       organizationId: z.string().optional().describe('the Page to read \u2014 omit if only one Page is shared with this profile; list_linkedin_pages shows them'),
       start: z.number().optional().describe('pagination offset; default 0'), count: z.number().optional().describe('max 50, default 10'),
@@ -11526,7 +11545,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_business_categories', {
     title: 'Google Business categories for a country',
-    description: 'Google\u2019s CATEGORY vocabulary for a country \u2014 the primary category is a required field on a Business Profile and one of the strongest LOCAL RANKING signals, and Google accepts only its own stable ids (`categories/gcid:coffee_shop`), never a display name. So this is the lookup you run BEFORE setting a category, and `filter` searches the START of display names (\u201cpizza\u201d, or Google\u2019s `displayName=pizza`). regionCode is REQUIRED because Google\u2019s list genuinely differs by country \u2014 there is no worldwide answer. view:\"FULL\" additionally returns the service types and the attributes valid for each category, which is how you join this to list_business_attributes. Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'Google\u2019s CATEGORY vocabulary for a country \u2014 the primary category is a required field on a Business Profile and one of the strongest LOCAL RANKING signals, and Google accepts only its own stable ids (`categories/gcid:coffee_shop`), never a display name. So this is the lookup you run BEFORE setting a category, and `filter` searches the START of display names (\u201cpizza\u201d, or Google\u2019s `displayName=pizza`). regionCode is REQUIRED because Google\u2019s list genuinely differs by country \u2014 there is no worldwide answer. view:\"FULL\" additionally returns the service types and the attributes valid for each category, which is how you join this to list_business_attributes. Read-only, free. Needs Google Business Profile connected.',
     inputSchema: {
       regionCode: z.string().describe('ISO 3166-1 alpha-2 country code \u2014 US, GB, CA, AU'),
       languageCode: z.string().optional().describe('BCP 47, default en'),
@@ -11541,7 +11560,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_business_attributes', {
     title: 'Google Business attributes available for a listing',
-    description: 'The ATTRIBUTES a Business Profile can set \u2014 accessibility, amenities, service options, payment types \u2014 with the valid values for each. These are what local searchers FILTER on, so a listing with none set is invisible to those filters. Scope it ONE of three ways: locationName (`locations/123`) alone for what THAT listing may set; categoryName (`categories/gcid:\u2026`, from list_business_categories) for a category, where regionCode and languageCode are filled from the brand\u2019s listing if left out (the reply says so); or regionCode with showAll:true for a country. locationName with the others is refused by name. Read-only, 0 credits. Needs Google Business Profile connected.',
+    description: 'The ATTRIBUTES a Business Profile can set \u2014 accessibility, amenities, service options, payment types \u2014 with the valid values for each. These are what local searchers FILTER on, so a listing with none set is invisible to those filters. Scope it ONE of three ways: locationName (`locations/123`) alone for what THAT listing may set; categoryName (`categories/gcid:\u2026`, from list_business_categories) for a category, where regionCode and languageCode are filled from the brand\u2019s listing if left out (the reply says so); or regionCode with showAll:true for a country. locationName with the others is refused by name. Read-only, free. Needs Google Business Profile connected.',
     inputSchema: {
       locationName: z.string().optional().describe('locations/{id} \u2014 from list_business_locations'),
       categoryName: z.string().optional().describe('categories/gcid:\u2026 \u2014 from list_business_categories'),
@@ -11564,7 +11583,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('telegram_account', {
     title: 'Read a Telegram channel or group',
-    description: 'ACCOUNT-LEVEL numbers for a Telegram channel, group or chat \u2014 its SUBSCRIBER / MEMBER COUNT \u2014 plus title, @username, description, invite link and linked discussion group. This is the answer to \u201chow many subscribers does our Telegram channel have\u201d. WHICH CHAT IS ALWAYS ASKED FOR: pass chatId (a public channel\u2019s @username, or the numeric id) \u2014 the Bot API publishes no method that lists the chats a bot is in, so there is no default and guessing would report another channel\u2019s numbers as this one\u2019s; list_telegram_chats reports any chat that messaged the bot in the last 24 hours. Warning: TELEGRAM HAS NO PER-POST ANALYTICS AT ANY PERMISSION LEVEL: its Message object carries no `views` field and the Bot API has no history method, so post views and a post list are genuinely unavailable to a bot \u2014 both come back under `absent` with the reason, and neither is ever reported as zero. The bot must be a member of the chat. Read-only, 0 credits. Needs Telegram connected.',
+    description: 'ACCOUNT-LEVEL numbers for a Telegram channel, group or chat \u2014 its SUBSCRIBER / MEMBER COUNT \u2014 plus title, @username, description, invite link and linked discussion group. This is the answer to \u201chow many subscribers does our Telegram channel have\u201d. WHICH CHAT IS ALWAYS ASKED FOR: pass chatId (a public channel\u2019s @username, or the numeric id) \u2014 the Bot API publishes no method that lists the chats a bot is in, so there is no default and guessing would report another channel\u2019s numbers as this one\u2019s; list_telegram_chats reports any chat that messaged the bot in the last 24 hours. Warning: TELEGRAM HAS NO PER-POST ANALYTICS AT ANY PERMISSION LEVEL: its Message object carries no `views` field and the Bot API has no history method, so post views and a post list are genuinely unavailable to a bot \u2014 both come back under `absent` with the reason, and neither is ever reported as zero. The bot must be a member of the chat. Read-only, free. Needs Telegram connected.',
     inputSchema: { chatId: z.string().describe('the channel\u2019s @username or numeric chat id \u2014 required; there is no default') },
     outputSchema: { chatId: z.string().nullable().optional(), type: z.string().nullable().optional(), title: z.string().nullable().optional(), username: z.string().nullable().optional(), bio: z.string().nullable().optional(), inviteLink: z.string().nullable().optional(), linkedChatId: z.string().nullable().optional(), pinnedMessageId: z.number().nullable().optional(), pinnedText: z.string().nullable().optional(), metrics: z.record(z.number()).optional(), absent: z.record(z.string()).optional(), costCredits: z.number().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -11588,7 +11607,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bluesky_post_metrics', {
     title: 'Read likes, reposts, replies and quotes on your Bluesky posts',
-    description: 'Read live engagement for up to 25 of the connected account’s Bluesky posts — likes, reposts, replies, quotes and bookmarks. Address a post by its AT-URI (the `at://…` value post_to_bluesky returns), not its web URL. Bluesky publishes NO impression or view count in any AT Protocol lexicon, so these are COUNTS with no denominator and no engagement rate can be computed from them — do not present one. A uri Bluesky returns nothing for is reported as MISSING (deleted, or not on the connected account), never as zero engagement. Read-only, 0 credits. Needs Bluesky connected.',
+    description: 'Read live engagement for up to 25 of the connected account’s Bluesky posts — likes, reposts, replies, quotes and bookmarks. Address a post by its AT-URI (the `at://…` value post_to_bluesky returns), not its web URL. Bluesky publishes NO impression or view count in any AT Protocol lexicon, so these are COUNTS with no denominator and no engagement rate can be computed from them — do not present one. A uri Bluesky returns nothing for is reported as MISSING (deleted, or not on the connected account), never as zero engagement. Read-only, free. Needs Bluesky connected.',
     inputSchema: { ...MANAGE_BRAND, uris: z.array(z.string()).describe('AT-URIs of the posts, at most 25 (Bluesky’s own maximum for one call)') },
     outputSchema: { handle: z.string().optional(), count: z.number().optional(), found: z.number().optional(), missing: z.number().optional(), posts: z.array(z.object({ uri: z.string().optional(), found: z.boolean().optional(), handle: z.string().optional(), text: z.string().optional(), url: z.string().optional(), indexedAt: z.string().optional(), metrics: z.record(z.number()).optional(), absent: z.record(z.string()).optional() })).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -11775,7 +11794,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_tiktok_videos', {
     title: 'List the connected account’s TikTok posts',
-    description: 'The connected account’s own TikTok posts with per-video stats — views, likes, comments, shares, duration, cover image and link. TWO WAYS TO ASK: with no arguments it lists the most recent (newest first, up to 20 a page); with videoIds it reads THOSE posts directly however old they are, which is how you answer "how did that specific video do" without paging back through the account. Any id TikTok does not return comes back under `unresolved` — meaning it is not on this account or no longer exists, which TikTok does not distinguish — never as a zero. Only ever the connected user’s OWN videos. Warning: TIKTOK OFFERS NO WAY TO DELETE OR EDIT A PUBLISHED POST through its API — not the caption, not the privacy level, not the comment/duet/stitch settings, not the cover. Every one of those is fixed at the moment of publishing. If the user wants a TikTok changed or taken down, tell them plainly that it has to be done in the TikTok app; do not look for a tool for it. Read-only, 0 credits. Needs TikTok connected.',
+    description: 'The connected account’s own TikTok posts with per-video stats — views, likes, comments, shares, duration, cover image and link. TWO WAYS TO ASK: with no arguments it lists the most recent (newest first, up to 20 a page); with videoIds it reads THOSE posts directly however old they are, which is how you answer "how did that specific video do" without paging back through the account. Any id TikTok does not return comes back under `unresolved` — meaning it is not on this account or no longer exists, which TikTok does not distinguish — never as a zero. Only ever the connected user’s OWN videos. Warning: TIKTOK OFFERS NO WAY TO DELETE OR EDIT A PUBLISHED POST through its API — not the caption, not the privacy level, not the comment/duet/stitch settings, not the cover. Every one of those is fixed at the moment of publishing. If the user wants a TikTok changed or taken down, tell them plainly that it has to be done in the TikTok app; do not look for a tool for it. Read-only, free. Needs TikTok connected.',
     inputSchema: {
       ...MANAGE_BRAND,
       limit: z.number().optional().describe('1-20, default 10 (ignored when videoIds is given)'),
@@ -11815,7 +11834,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Meta ad campaign (paused)',
     description: 'Create a campaign on a connected Meta ad account. Always created PAUSED — it spends NOTHING until you activate it with set_meta_campaign_status(confirm:true). Optionally set a dailyBudgetUsd (an amount in the AD ACCOUNT’s currency, e.g. CAD on a CAD account — the name is historical, it is not USD). Pass adAccountId (from list_meta_pages) + an objective. Needs ads-management permission on the connected account. CATALOG / ADVANTAGE+ CATALOG ADS (also called DPA or dynamic product ads) ARE SUPPORTED: pass productCatalogId here and productSetId on the ad set, and the campaign is catalog-backed. Say YES when a user asks for catalog, Advantage+ catalog, DPA or feed-driven ads. Before building on an account for the first time, run the ad account health check, which says whether it can run ads (status, payment method, spending limit, rejected ads).',
     inputSchema: {
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       adAccountId: z.string().describe('ad account id (digits or act_… — from list_meta_pages)'),
       objective: z.enum(['OUTCOME_TRAFFIC', 'OUTCOME_AWARENESS', 'OUTCOME_ENGAGEMENT', 'OUTCOME_LEADS', 'OUTCOME_SALES', 'OUTCOME_APP_PROMOTION']).optional().describe('default OUTCOME_TRAFFIC'),
       bidStrategy: z.enum(['LOWEST_COST_WITHOUT_CAP', 'LOWEST_COST_WITH_BID_CAP', 'COST_CAP', 'LOWEST_COST_WITH_MIN_ROAS']).optional().describe('with dailyBudgetUsd: how the campaign bids across its ad sets — LOWEST_COST_WITHOUT_CAP (default: highest volume), LOWEST_COST_WITH_BID_CAP / COST_CAP (each ad set then needs bidAmountUsd), LOWEST_COST_WITH_MIN_ROAS (each ad set needs minRoas)'),
@@ -11988,13 +12007,13 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.group('channel_admin');
   server.registerTool('list_meta_conversations', {
     title: 'The brand’s Messenger and Instagram DM threads',
-    description: 'The DM threads on the brand’s Facebook Page and its Instagram account — who wrote, when they last wrote, how many messages and how many are unread. THIS IS WHERE THE BUYING QUESTION GETS ASKED. IT READS THE INBOX AND THE MESSAGE REQUESTS BY DEFAULT (Meta’s "other" folder), which is where a DM from someone who does NOT follow the account lands — every thread says which of the two it came from, because a message request is not an accepted conversation and whoever answers it should know that first. Omit `platform` to read BOTH surfaces (one question to a person, two edges to Meta); name one to narrow. AN EMPTY LIST IS NEVER "nobody has messaged you" — the reply says so and names the MEASURED causes, including one the account holder cannot fix: Instagram Direct on this edge needs an app-level Instagram messaging capability, and without it Meta answers with an empty list rather than an error. Never tell anyone to go and switch something on inside the Instagram app — there is no such setting on a professional account. Read one thread with read_meta_conversation. Read-only, 0 credits.',
+    description: 'The DM threads on the brand’s Facebook Page and its Instagram account — who wrote, when they last wrote, how many messages and how many are unread. THIS IS WHERE THE BUYING QUESTION GETS ASKED. IT READS THE INBOX AND THE MESSAGE REQUESTS BY DEFAULT (Meta’s "other" folder), which is where a DM from someone who does NOT follow the account lands — every thread says which of the two it came from, because a message request is not an accepted conversation and whoever answers it should know that first. Omit `platform` to read BOTH surfaces (one question to a person, two edges to Meta); name one to narrow. AN EMPTY LIST IS NEVER "nobody has messaged you" — the reply says so and names the MEASURED causes, including one the account holder cannot fix: Instagram Direct on this edge needs an app-level Instagram messaging capability, and without it Meta answers with an empty list rather than an error. Never tell anyone to go and switch something on inside the Instagram app — there is no such setting on a professional account. Read one thread with read_meta_conversation. Read-only, free.',
     inputSchema: {
       platform: z.enum(['MESSENGER', 'INSTAGRAM']).optional().describe('omit to read both — Messenger and Instagram Direct are separate inboxes'),
       folder: z.enum(['inbox', 'other', 'page_done', 'spam', 'pending', 'archived']).optional().describe('narrow to ONE folder. Omit to read inbox + other, which is almost always what you want. "other" IS the message-requests folder. A folder Meta does not recognise is REFUSED rather than forwarded, because Meta answers an unknown folder with the DEFAULT inbox — so a plausible-looking spelling like "requests" would hand back the ordinary inbox and be reported as "no message requests".'),
       limit: z.number().optional().describe('threads per surface (1–100, default 25)'),
       account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). The way a DIRECT (Instagram Login) account is reached; omit for the Page-linked one.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { count: z.number().optional(), requests: z.number().optional(), folders: z.array(z.string()).optional(), conversations: z.array(z.any()).optional(), unreadable: z.array(z.any()).optional(), note: z.string().optional(), window: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -12007,7 +12026,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('read_meta_conversation', {
     title: 'Read one Messenger / Instagram DM thread',
-    description: 'The messages in one DM thread, oldest to newest, each marked inbound or outbound — plus WHETHER A REPLY IS ALLOWED RIGHT NOW. Meta only permits a reply within 24 hours of the person acting, and the window is computed from their LAST MESSAGE rather than from the thread’s updated time (which includes the brand’s own replies and would show the window open for a day after the brand replied). Read this before drafting: "can I answer this?" is the question a person actually has, and finding out by being refused is the worst way to learn it. It also hands back `replyTo`, the id a reply goes to, so nobody has to guess which participant is the customer. EVERY MESSAGE SAYS WHAT IT IS: `kind` (text, story_mention, story_reply, share, image, video, audio, file, sticker, gif, template, unsupported, empty), a one-line `summary` to read out, and `attachments` / `story` / `share` / `inReplyTo` / `reactions`; content Meta withholds (unsupported, or a "use the latest app" placeholder) is `unavailable: true` with `unavailableReason`, never blank text. ON INSTAGRAM Meta serves only the 20 most recent messages — a truncated thread is unreachable history, not a short conversation, and the reply says so. Read-only, 0 credits.',
+    description: 'The messages in one DM thread, oldest to newest, each marked inbound or outbound — plus WHETHER A REPLY IS ALLOWED RIGHT NOW. Meta only permits a reply within 24 hours of the person acting, and the window is computed from their LAST MESSAGE rather than from the thread’s updated time (which includes the brand’s own replies and would show the window open for a day after the brand replied). Read this before drafting: "can I answer this?" is the question a person actually has, and finding out by being refused is the worst way to learn it. It also hands back `replyTo`, the id a reply goes to, so nobody has to guess which participant is the customer. EVERY MESSAGE SAYS WHAT IT IS: `kind` (text, story_mention, story_reply, share, image, video, audio, file, sticker, gif, template, unsupported, empty), a one-line `summary` to read out, and `attachments` / `story` / `share` / `inReplyTo` / `reactions`; content Meta withholds (unsupported, or a "use the latest app" placeholder) is `unavailable: true` with `unavailableReason`, never blank text. ON INSTAGRAM Meta serves only the 20 most recent messages — a truncated thread is unreachable history, not a short conversation, and the reply says so. Read-only, free.',
     inputSchema: {
       conversationId: z.string().describe('whole, as any list or search gave it'),
       platform: z.enum(['MESSENGER', 'INSTAGRAM']).optional().describe('so the Instagram 20-message ceiling can be stated when it applies'),
@@ -12106,7 +12125,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       emails: z.array(z.string()).optional(),
       hours: z.record(z.any()).optional().describe('per day: {"mon":["09:00-17:00"], …}; or Meta’s own keys {"mon_1_open":"09:00","mon_1_close":"17:00"}'),
       is_always_open: z.boolean().optional().describe('true: open 24/7 (instead of hours)'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       confirm: z.boolean().optional().describe('set: true only after the user agreed to the previewed change'),
     },
     outputSchema: { needsConfirm: z.boolean().optional(), changed: z.boolean().optional(), verified: z.boolean().nullable().optional(), page: z.string().optional(), current: z.any().optional(), proposed: z.any().optional(), after: z.any().optional(), notKept: z.array(z.string()).optional(), note: z.string().optional() },
@@ -12119,7 +12138,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       action: z.enum(['list', 'block', 'unblock']).optional().describe('default list'),
       psid: z.string().optional().describe('block / unblock: the person’s Page-scoped id from their Messenger conversation'),
       userId: z.string().optional().describe('block / unblock: a Facebook user or Page id, instead of psid'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       limit: z.number().optional().describe('list: rows (1-100, default 50)'),
       cursor: z.string().optional().describe('list: the cursor of the previous page'),
       confirm: z.boolean().optional().describe('block / unblock: true only after the user agreed'),
@@ -12136,7 +12155,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       imageUrl: z.string().optional().describe('add_photo: the picture (JPEG or PNG under 10 MB)'),
       caption: z.string().optional().describe('add_photo: the photo’s caption'),
       published: z.boolean().optional().describe('add_photo: false adds it unpublished (default true)'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       limit: z.number().optional().describe('list: rows (1-100, default 25)'),
       cursor: z.string().optional().describe('list: the cursor of the previous page'),
     },
@@ -12150,7 +12169,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       postId: z.string().describe('the Instagram media id (post_to_meta returns it; list_instagram_media lists the account’s posts)'),
       enabled: z.boolean().describe('true = comments on, false = comments off'),
       account: z.string().optional().describe('which Instagram account, an @handle or id, when several are connected'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { ok: z.boolean().optional(), postId: z.string().optional(), account: z.string().nullable().optional(), commentsEnabled: z.boolean().nullable().optional(), verified: z.boolean().nullable().optional(), permalink: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -12175,7 +12194,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       metadata: z.string().optional().describe('a note Meta hands to the receiving app'),
       durationSeconds: z.number().optional().describe('extend: seconds, up to 604800'),
       platform: z.enum(['MESSENGER', 'INSTAGRAM']).optional().describe('the conversation’s surface'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       confirm: z.boolean().optional().describe('true only after the user agreed to the previewed change'),
     },
     outputSchema: { needsConfirm: z.boolean().optional(), changed: z.boolean().optional(), action: z.string().optional(), owner: z.any().optional(), ownerIsUs: z.boolean().optional(), status: z.any().optional(), note: z.string().optional(), summary: z.string().optional() },
@@ -12194,7 +12213,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       composerInputDisabled: z.boolean().optional().describe('Messenger only: hide the typing box so people use the menu'),
       fields: z.array(z.enum(['get_started', 'greeting', 'ice_breakers', 'persistent_menu'])).optional().describe('delete: which to remove'),
       account: z.string().optional().describe('which Instagram account: an @handle or id from list_connector_accounts("instagram")'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       confirm: z.boolean().optional().describe('true only after the user agreed to the previewed change'),
     },
     outputSchema: { needsConfirm: z.boolean().optional(), changed: z.boolean().optional(), platform: z.string().optional(), profile: z.any().optional(), current: z.any().optional(), proposed: z.any().optional(), notStored: z.array(z.string()).optional(), note: z.string().optional(), summary: z.string().optional() },
@@ -12208,7 +12227,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       name: z.string().optional().describe('the label name (create, or to pick a label by name)'),
       labelId: z.string().optional().describe('the label id from action list'),
       recipientId: z.string().optional().describe('the person’s Messenger id (PSID): `replyTo` from read_meta_conversation'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       confirm: z.boolean().optional().describe('delete: true only after the user agreed'),
     },
     outputSchema: { needsConfirm: z.boolean().optional(), changed: z.boolean().optional(), created: z.boolean().optional(), labels: z.array(z.any()).optional(), label: z.any().optional(), note: z.string().optional(), summary: z.string().optional() },
@@ -12223,7 +12242,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       text: z.string().optional().describe('reply: the public reply'),
       limit: z.number().optional().describe('list: how many (1-100, default 25)'),
       cursor: z.string().optional().describe('list: the next page'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       confirm: z.boolean().optional().describe('reply: true only after the user agreed to the wording'),
     },
     outputSchema: { count: z.number().optional(), reviews: z.array(z.any()).optional(), cursor: z.string().optional(), needsConfirm: z.boolean().optional(), posted: z.boolean().optional(), id: z.string().optional(), note: z.string().optional(), summary: z.string().optional() },
@@ -12243,7 +12262,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       text: z.string().optional().describe('reply: the public comment'),
       limit: z.number().optional().describe('list: how many (1-50, default 25)'),
       account: z.string().optional().describe('which Instagram account: an @handle or id from list_connector_accounts("instagram")'),
-      pageId: z.string().optional().describe('Facebook Page id; omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
       confirm: z.boolean().optional().describe('reply: true only after the user agreed to the wording'),
     },
     outputSchema: { count: z.number().optional(), mentions: z.array(z.any()).optional(), account: z.string().optional(), readVia: z.string().optional(), needsConfirm: z.boolean().optional(), posted: z.boolean().optional(), id: z.string().optional(), note: z.string().optional(), summary: z.string().optional() },
@@ -12258,7 +12277,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Have Meta PUSH events to Hermoso instead of Hermoso polling for them. Subscribe a Page to `feed` (comments, posts, likes and shares — this is what makes a new comment ARRIVE rather than be polled for), `mention` (someone mentions the Page), `leadgen` (a lead-ad form submission delivered the moment it happens, which turns "read the leads when asked" into "the leads arrive"), and `messages` (an inbound Messenger or Instagram DM — THE ONLY WAY to be told about one, and Meta’s 24-hour reply window starts the moment it arrives, so being told rather than polling is time on the clock). Read what has arrived with list_meta_webhook_events. THE ANSWER IS READ BACK FROM META, never the 200: Meta can accept a subscription and record FEWER fields than you asked for, and a caller told "subscribed to leadgen" whose leads never arrive has no way to discover why — so any field Meta did not record is named. Fields Hermoso does not consume (message_reactions, messaging_postbacks, message_echoes) are refused by name with the reason, so an agent gets a fact rather than "unsupported". 0 credits.',
     inputSchema: {
       fields: z.array(z.enum(['feed', 'mention', 'leadgen', 'messages', 'marketing_messages', 'marketing_message_echoes', 'marketing_message_deliveries', 'marketing_message_reads', 'marketing_message_clicks', 'marketing_message_delivery_failed'])).describe('what to be told about. `marketing_messages` is shorthand for the five marketing_message_* outcome fields (sent / delivered / read / clicked / failed of a paid Messenger marketing message, read with get_messenger_marketing_message_status). Pass every field the Page should keep: Meta does not document whether a subscribe merges or replaces the list, and the read-back shows what it recorded. DM automation’s own fields (messaging_postbacks, messaging_referrals) are kept when already present, so subscribing never breaks it. At least one — Meta marks it required, and defaulting it would decide on the brand’s behalf what they hear about.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { pageId: z.string().optional(), page: z.string().optional(), asked: z.array(z.string()).optional(), subscribed: z.boolean().nullable().optional(), fields: z.array(z.string()).optional(), summary: z.string().optional(), retry: z.string().optional(), callback: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -12268,8 +12287,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('meta_webhook_status', {
     title: 'What a Page is subscribed to',
-    description: 'What Meta ACTUALLY has recorded for this app on a Page — the fields it will push, read straight back from Meta rather than from anything we stored. CHECK THIS BEFORE CONCLUDING THAT WEBHOOKS ARE NOT WORKING: an unsubscribed Page is completely silent and looks identical to a quiet one, so an empty event feed is not evidence of anything until you have seen the subscription. Read-only, 0 credits.',
-    inputSchema: { pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected') },
+    description: 'What Meta ACTUALLY has recorded for this app on a Page — the fields it will push, read straight back from Meta rather than from anything we stored. CHECK THIS BEFORE CONCLUDING THAT WEBHOOKS ARE NOT WORKING: an unsubscribed Page is completely silent and looks identical to a quiet one, so an empty event feed is not evidence of anything until you have seen the subscription. Read-only, free.',
+    inputSchema: { pageId: z.string().optional().describe('omit if only one is connected') },
     outputSchema: { pageId: z.string().optional(), page: z.string().optional(), subscribed: z.boolean().nullable().optional(), fields: z.array(z.string()).optional(), summary: z.string().optional(), available: z.any().optional(), retry: z.string().optional(), callback: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -12279,7 +12298,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('unsubscribe_meta_webhooks', {
     title: 'Stop Meta pushing events for a Page',
     description: 'Remove this app’s webhook subscription from a Page, so Meta stops pushing its events. It removes the WHOLE subscription — Meta’s DELETE takes no field list — so it is all fields or none; to keep some, call subscribe_meta_webhooks again with just those. Nothing published or posted is affected; only the notifications stop. THE ANSWER IS THE READ-BACK: a subscription still present when read back means the unsubscribe did NOT take effect, and that is reported rather than the 200. 0 credits.',
-    inputSchema: { pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected') },
+    inputSchema: { pageId: z.string().optional().describe('omit if only one is connected') },
     outputSchema: { pageId: z.string().optional(), page: z.string().optional(), unsubscribed: z.boolean().optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => {
@@ -12288,7 +12307,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_meta_webhook_events', {
     title: 'What Meta has pushed to Hermoso',
-    description: 'The Page events Meta has PUSHED to Hermoso — new comments, mentions, lead-form submissions and inbound Messenger/Instagram DMs — each with the moment it arrived. This is the difference between a brand learning about a comment when someone thinks to look and learning about it when it happens. Scoped to the Pages this profile can actually see, so it never shows another account’s activity. AN EMPTY FEED IS AMBIGUOUS AND THE REPLY SAYS SO: nothing has happened, or the Page is not subscribed (check meta_webhook_status — an unsubscribed Page is silent and looks exactly like a quiet one), or the events are older than the feed keeps: it holds recent deliveries rather than all history. Read-only, 0 credits.',
+    description: 'The Page events Meta has PUSHED to Hermoso — new comments, mentions, lead-form submissions and inbound Messenger/Instagram DMs — each with the moment it arrived. This is the difference between a brand learning about a comment when someone thinks to look and learning about it when it happens. Scoped to the Pages this profile can actually see, so it never shows another account’s activity. AN EMPTY FEED IS AMBIGUOUS AND THE REPLY SAYS SO: nothing has happened, or the Page is not subscribed (check meta_webhook_status — an unsubscribed Page is silent and looks exactly like a quiet one), or the events are older than the feed keeps: it holds recent deliveries rather than all history. Read-only, free.',
     inputSchema: {
       pageId: z.string().optional().describe('narrow to one Page — only within the Pages this profile already administers; naming an id you cannot see does not widen the answer'),
       field: z.string().optional().describe('narrow to one kind: feed, mention, leadgen or messages'),
@@ -12582,11 +12601,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/whatsapp/ai-agent', a); return ok(d.note, d); }));
   server.registerTool('list_meta_partnership_creators', {
     title: 'The brand’s Partnership Ads creators',
-    description: 'The creators this brand has set up for PARTNERSHIP ADS — ads that run from a CREATOR’s handle instead of the brand’s, which is what a paid collaboration looks like in feed. TWO SEPARATE LISTS come back and NEITHER IMPLIES THE OTHER: the AD-PERMISSION list is whose content this profile may run as an advert, and the TAG-APPROVAL list is who may tag this brand as a paid partner on their own organic post. Adding a creator to one does nothing for the other, and that is the mistake that makes a partnership ad fail for a reason Meta’s error does not name. Every row carries the status Meta reports VERBATIM. Meta’s own wording is prose, not the enum its docs publish: a fresh request reads “Pending Approval” and a revoked one reads “Canceled” (Partnership Ads Hub calls the same two rows “Request sent” and “Inactive”). PENDING means the creator has not accepted yet and this profile cannot advertise their content until they do. REVOKING DOES NOT REMOVE THE ROW: Meta keeps it and flips the status, so read the status rather than the presence of a row. An unrecognised status is passed through as Meta’s own word, never blanked. A list that could not be READ says exactly that; it is never rendered as "this brand has no creators". THE TWO LISTS ANSWER DIFFERENTLY, and Meta is the reason: the ad-permission list can be ENUMERATED, and the tag-approval list CANNOT — Meta requires `user_ids` on that edge and returns "a list of approved creators, filtered by the user IDs provided", i.e. it CHECKS the people you name and cannot report the rest. So pass `creatorIds` to ask about specific creators; anyone already on the ad-permission list is checked for you, which is what makes "on one list but not the other" answerable in a single call. With nobody to check, the reply says Meta publishes no way to list that edge rather than reporting a failed read. Read-only, 0 credits.',
+    description: 'The creators this brand has set up for PARTNERSHIP ADS — ads that run from a CREATOR’s handle instead of the brand’s, which is what a paid collaboration looks like in feed. TWO SEPARATE LISTS come back and NEITHER IMPLIES THE OTHER: the AD-PERMISSION list is whose content this profile may run as an advert, and the TAG-APPROVAL list is who may tag this brand as a paid partner on their own organic post. Adding a creator to one does nothing for the other, and that is the mistake that makes a partnership ad fail for a reason Meta’s error does not name. Every row carries the status Meta reports VERBATIM. Meta’s own wording is prose, not the enum its docs publish: a fresh request reads “Pending Approval” and a revoked one reads “Canceled” (Partnership Ads Hub calls the same two rows “Request sent” and “Inactive”). PENDING means the creator has not accepted yet and this profile cannot advertise their content until they do. REVOKING DOES NOT REMOVE THE ROW: Meta keeps it and flips the status, so read the status rather than the presence of a row. An unrecognised status is passed through as Meta’s own word, never blanked. A list that could not be READ says exactly that; it is never rendered as "this brand has no creators". THE TWO LISTS ANSWER DIFFERENTLY, and Meta is the reason: the ad-permission list can be ENUMERATED, and the tag-approval list CANNOT — Meta requires `user_ids` on that edge and returns "a list of approved creators, filtered by the user IDs provided", i.e. it CHECKS the people you name and cannot report the rest. So pass `creatorIds` to ask about specific creators; anyone already on the ad-permission list is checked for you, which is what makes "on one list but not the other" answerable in a single call. With nobody to check, the reply says Meta publishes no way to list that edge rather than reporting a failed read. Read-only, free.',
     inputSchema: {
       creatorUsername: z.string().optional().describe('narrow the AD-PERMISSION list to one creator handle. It does not affect the tag-approval list, which is addressed by numeric id only.'),
       creatorIds: z.string().optional().describe('comma-separated NUMERIC Instagram account ids to CHECK against the TAG-APPROVAL list. Meta publishes no way to list that edge — `user_ids` is required on it and the response is filtered to exactly the ids given — so without this the reply says so instead of reporting a read that failed. Handles do not work here (Meta publishes no username form for this parameter); the ad-permission list is the one that takes a @handle. Creators already on the ad-permission list are checked automatically.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected. Both lists live on its linked Instagram account.'),
+      pageId: z.string().optional().describe('Facebook Page id; omit if only one is connected. Both lists live on its linked Instagram account.'),
     },
     outputSchema: { igId: z.string().optional(), account: z.string().optional(), adPermissions: z.any().optional(), tagApproval: z.any().optional(), access: z.string().optional(), idNote: z.string().optional(), notBuilt: z.string().optional(), creatorSide: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -12604,7 +12623,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       allowAds: z.boolean().optional().describe('the Partnership Ads permission list — whose content this profile may run as an advert'),
       allowTagging: z.boolean().optional().describe('the tag-approval list — who may tag this brand as a paid partner on their own organic post'),
       remove: z.boolean().optional().describe('revoke instead of add'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { igId: z.string().optional(), account: z.string().optional(), done: z.array(z.string()).optional(), failed: z.array(z.string()).optional(), summary: z.string().optional(), adPermissions: z.any().optional(), tagApproval: z.any().optional(), warning: z.string().optional(), note: z.string().optional(), access: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -12631,8 +12650,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_instagram_shopping_catalogs', {
     title: 'What Instagram Shopping can tag',
-    description: 'Whether this Instagram account can tag products at all, and which catalogs its SHOP can tag from. CALL THIS FIRST: product tagging needs an APPROVED INSTAGRAM SHOP, and if the account does not have one, tagging fails AFTER the photo is already uploaded. The reply says which of three things is true — eligible, not eligible (a Commerce Manager approval nothing in Hermoso can grant, and not a sign anything is broken), or "could not tell", which is NOT the same as not eligible. AN EMPTY CATALOG LIST IS NOT AN EMPTY CATALOG: Instagram reaches a catalog through the account\'s SHOP, while list_meta_catalogs reads the business PORTFOLIO — a merchant can have a full catalog there and nothing available here until the shop is approved. Read-only, 0 credits. Whether Meta has approved Hermoso\'s app for the permission this needs is read LIVE from Meta: when it has not, list_connectors says so under Meta and this tool\'s refusal says Meta hasn\'t approved Hermoso for it yet. That is Meta\'s decision about Hermoso, not the user\'s connection, so never tell them to reconnect for it.',
-    inputSchema: { pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected. Its linked Instagram account is the one that gets tagged.') },
+    description: 'Whether this Instagram account can tag products at all, and which catalogs its SHOP can tag from. CALL THIS FIRST: product tagging needs an APPROVED INSTAGRAM SHOP, and if the account does not have one, tagging fails AFTER the photo is already uploaded. The reply says which of three things is true — eligible, not eligible (a Commerce Manager approval nothing in Hermoso can grant, and not a sign anything is broken), or "could not tell", which is NOT the same as not eligible. AN EMPTY CATALOG LIST IS NOT AN EMPTY CATALOG: Instagram reaches a catalog through the account\'s SHOP, while list_meta_catalogs reads the business PORTFOLIO — a merchant can have a full catalog there and nothing available here until the shop is approved. Read-only, free. Whether Meta has approved Hermoso\'s app for the permission this needs is read LIVE from Meta: when it has not, list_connectors says so under Meta and this tool\'s refusal says Meta hasn\'t approved Hermoso for it yet. That is Meta\'s decision about Hermoso, not the user\'s connection, so never tell them to reconnect for it.',
+    inputSchema: { pageId: z.string().optional().describe('Facebook Page id; omit if only one is connected. Its linked Instagram account is the one that gets tagged.') },
     outputSchema: { igId: z.string().optional(), account: z.string().optional(), eligible: z.boolean().nullable().optional(), count: z.number().optional(), catalogs: z.array(z.any()).optional(), eligibilityNote: z.string().optional(), note: z.string().optional(), readError: z.string().optional(), limits: z.any().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -12645,11 +12664,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('search_instagram_shopping_products', {
     title: 'Find products to tag on Instagram',
-    description: 'The products in one catalog that can actually be TAGGED on an Instagram post — this is where the product_id for a product tag comes from. Omit `q` to see everything tag-eligible; pass a product name or SKU to narrow it. THIS IS A SMALLER SET THAN THE CATALOG HOLDS: a product can be in the catalog, counted by list_meta_catalog_products, and still not be taggable, so an empty answer here is never evidence the catalog is empty. Meta only SHOWS a tag whose product review_status is "approved" — an unapproved one is accepted, stored and shown to nobody, so the reply flags them. Read-only, 0 credits. Whether Meta has approved Hermoso\'s app for the permission this needs is read LIVE from Meta: when it has not, list_connectors says so under Meta and this tool\'s refusal says Meta hasn\'t approved Hermoso for it yet. That is Meta\'s decision about Hermoso, not the user\'s connection, so never tell them to reconnect for it.',
+    description: 'The products in one catalog that can actually be TAGGED on an Instagram post — this is where the product_id for a product tag comes from. Omit `q` to see everything tag-eligible; pass a product name or SKU to narrow it. THIS IS A SMALLER SET THAN THE CATALOG HOLDS: a product can be in the catalog, counted by list_meta_catalog_products, and still not be taggable, so an empty answer here is never evidence the catalog is empty. Meta only SHOWS a tag whose product review_status is "approved" — an unapproved one is accepted, stored and shown to nobody, so the reply flags them. Read-only, free. Whether Meta has approved Hermoso\'s app for the permission this needs is read LIVE from Meta: when it has not, list_connectors says so under Meta and this tool\'s refusal says Meta hasn\'t approved Hermoso for it yet. That is Meta\'s decision about Hermoso, not the user\'s connection, so never tell them to reconnect for it.',
     inputSchema: {
       catalogId: z.string().describe('from list_instagram_shopping_catalogs. Meta REQUIRES it — there is no search-every-catalog form.'),
       q: z.string().optional().describe('product name or SKU. Omit it to list every tag-eligible product, which is a real ask rather than a missing argument.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { catalogId: z.string().optional(), count: z.number().optional(), products: z.array(z.any()).optional(), note: z.string().optional(), warning: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -12665,7 +12684,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       mediaId: z.string().describe('the numeric Instagram media id, from list_instagram_media'),
       tags: z.array(z.object({ product_id: z.string().optional().describe('catalog product id to tag on the post'), product_url: z.string().optional().describe('OR a product page or affiliate link (same product if both; affiliate links need the account onboarded with that partner)'), x: z.number().optional().describe('photo only: horizontal fraction, 0.0 (left) to 1.0 (right)'), y: z.number().optional().describe('photo only: vertical fraction, 0.0 (top) to 1.0 (bottom)') }).refine((t) => !!(t.product_id || t.product_url), { message: 'each tag needs a product_id or a product_url' })).optional().describe('ADD or MOVE these tags. Omit to just read. Each tag needs product_id or product_url. ON A PHOTO each tag is {product_id, x, y}: x and y are FRACTIONS of the image, 0.0 (left/top) to 1.0 (right/bottom), both required. ON A REEL OR VIDEO it is {product_id} ALONE: Instagram takes no position on a video tag (coordinates are dropped, and the reply says so). Max 20 on a photo or feed video, 30 on a Reel. A carousel is tagged on its SLIDES: pass the slide’s own media id.'),
-      pageId: z.string().optional().describe('Facebook Page id — omit when only one Page is connected'),
+      pageId: z.string().optional().describe('omit if only one is connected'),
     },
     outputSchema: { mediaId: z.string().optional(), updated: z.boolean().optional(), count: z.number().nullable().optional(), tags: z.array(z.any()).optional(), summary: z.string().optional(), removal: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -12675,7 +12694,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_meta_catalogs', {
     title: 'List the merchant’s Meta product catalogs',
-    description: 'The PRODUCT CATALOGS this Meta login can advertise from — id, name, how many products each holds, and which business portfolio owns it, WITH THAT PORTFOLIO’S NUMERIC ID. It also lists every business portfolio this login administers (`portfolios`), whether or not it holds a catalog yet — so this is where the businessId create_meta_catalog needs comes from, and the two tools chain with no trip to Business Manager. A catalog is the input to Advantage+ catalog ads (dynamic product ads): one campaign that shows each person the products they are most likely to buy, with the image, name and price taken from the catalog rather than from a render. START HERE for any "advertise my products" ask, then list_meta_product_sets to pick what to advertise. AN EMPTY LIST IS A FACT ABOUT WHAT THIS LOGIN ADMINISTERS, NEVER ABOUT THE MERCHANT: Meta serves catalogs off the BUSINESS PORTFOLIO, so a full Shopify-synced catalog is invisible here if the connected user is not an admin of the portfolio that owns it — read the `note` and say that, never "you have no catalog". A portfolio that could not be read is reported as `unreadable` rather than dropped. Read-only, 0 credits.',
+    description: 'The PRODUCT CATALOGS this Meta login can advertise from — id, name, how many products each holds, and which business portfolio owns it, WITH THAT PORTFOLIO’S NUMERIC ID. It also lists every business portfolio this login administers (`portfolios`), whether or not it holds a catalog yet — so this is where the businessId create_meta_catalog needs comes from, and the two tools chain with no trip to Business Manager. A catalog is the input to Advantage+ catalog ads (dynamic product ads): one campaign that shows each person the products they are most likely to buy, with the image, name and price taken from the catalog rather than from a render. START HERE for any "advertise my products" ask, then list_meta_product_sets to pick what to advertise. AN EMPTY LIST IS A FACT ABOUT WHAT THIS LOGIN ADMINISTERS, NEVER ABOUT THE MERCHANT: Meta serves catalogs off the BUSINESS PORTFOLIO, so a full Shopify-synced catalog is invisible here if the connected user is not an admin of the portfolio that owns it — read the `note` and say that, never "you have no catalog". A portfolio that could not be read is reported as `unreadable` rather than dropped. Read-only, free.',
     inputSchema: {},
     outputSchema: { count: z.number().optional(), catalogs: z.array(z.any()).optional(), portfolios: z.array(z.any()).optional(), unreadable: z.array(z.any()).optional(), note: z.string().optional(), warning: z.string().optional(), flow: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -12691,7 +12710,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_meta_product_sets', {
     title: 'List the product sets in a Meta catalog',
-    description: 'The PRODUCT SETS inside one catalog — a set is a slice of the catalog ("summer dresses", "under $50", "everything"), and it is what an AD SET actually advertises. A catalog id is NOT a valid ad-set binding, so this is the list you pick from before building a catalog ad: pass the chosen id as productSetId on create_meta_adset or create_meta_ad. Meta normally auto-creates an "all products" set with every catalog, so an empty list points at the catalog rather than at the request. A set holding ZERO products binds without error and then serves nothing — the ad runs, spends and shows no product — so check the counts. Read-only, 0 credits.',
+    description: 'The PRODUCT SETS inside one catalog — a set is a slice of the catalog ("summer dresses", "under $50", "everything"), and it is what an AD SET actually advertises. A catalog id is NOT a valid ad-set binding, so this is the list you pick from before building a catalog ad: pass the chosen id as productSetId on create_meta_adset or create_meta_ad. Meta normally auto-creates an "all products" set with every catalog, so an empty list points at the catalog rather than at the request. A set holding ZERO products binds without error and then serves nothing — the ad runs, spends and shows no product — so check the counts. Read-only, free.',
     inputSchema: {
       catalogId: z.string().describe('the numeric catalog id from list_meta_catalogs (a catalog NAME is not an id)'),
       limit: z.number().optional().describe('max rows (1–100, default 50)'),
@@ -12706,7 +12725,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_meta_catalog_products', {
     title: 'List the products inside a Meta catalog',
-    description: 'A page of the actual PRODUCTS in a catalog — name, retailer id, price, availability, image and, most importantly, Meta’s REVIEW STATUS for each. A REJECTED product stays in the catalog, is counted by the catalog’s catalog.product_count field, and will never be shown in an ad — so this is how you find out why a catalog ad is serving less than the merchant expects. Use it to confirm a catalog really holds what the merchant thinks before pointing money at it. This is a PAGE, not a count: quote the catalog.product_count list_meta_catalogs reports for the total. Read-only, 0 credits.',
+    description: 'A page of the actual PRODUCTS in a catalog — name, retailer id, price, availability, image and, most importantly, Meta’s REVIEW STATUS for each. A REJECTED product stays in the catalog, is counted by the catalog’s catalog.product_count field, and will never be shown in an ad — so this is how you find out why a catalog ad is serving less than the merchant expects. Use it to confirm a catalog really holds what the merchant thinks before pointing money at it. This is a PAGE, not a count: quote the catalog.product_count list_meta_catalogs reports for the total. Read-only, free.',
     inputSchema: {
       catalogId: z.string().describe('the numeric catalog id from list_meta_catalogs'),
       limit: z.number().optional().describe('max rows (1–100, default 25)'),
@@ -13254,7 +13273,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('get_messenger_marketing_message_status', {
     title: 'Did a Messenger marketing message land?',
-    description: 'Whether a paid Messenger marketing message was delivered. send_messenger_marketing_message returns a tracking id, which only means Meta ACCEPTED it; this reads what Meta pushed back on the Page webhook for each tracking id: sent, delivered (the event Meta bills on), read, clicked (with count), or failed (with Meta’s reason). "unknown" means NO event has arrived, never that it failed: events arrive only when the Page is subscribed to the marketing_message_* fields (the reply says whether it is, read back from Meta; fix with subscribe_meta_webhooks fields ["marketing_messages"]) and only for messages Hermoso has recorded (those sent from 2026-09-22 on). A failure carries no tracking id, so it is matched through Hermoso’s own send log. Read-only, 0 credits.',
+    description: 'Whether a paid Messenger marketing message was delivered. send_messenger_marketing_message returns a tracking id, which only means Meta ACCEPTED it; this reads what Meta pushed back on the Page webhook for each tracking id: sent, delivered (the event Meta bills on), read, clicked (with count), or failed (with Meta’s reason). "unknown" means NO event has arrived, never that it failed: events arrive only when the Page is subscribed to the marketing_message_* fields (the reply says whether it is, read back from Meta; fix with subscribe_meta_webhooks fields ["marketing_messages"]) and only for messages Hermoso has recorded (those sent from 2026-09-22 on). A failure carries no tracking id, so it is matched through Hermoso’s own send log. Read-only, free.',
     inputSchema: {
       trackingId: z.string().optional().describe('the marketing_message_tracking_id send_messenger_marketing_message returned'),
       trackingIds: z.array(z.string()).optional().describe('several at once, ≤200'),
@@ -14328,7 +14347,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_merchant_promotions', {
     title: 'List Merchant Center promotions',
-    description: "The sale and discount promotions on a Merchant Center account, with each one's PER-DESTINATION status and any issues Google has raised against it. GOOGLE VALIDATES PROMOTIONS ASYNCHRONOUSLY, so 'created' and 'running' are different states and only destinationStatuses tells them apart — never report a sale as live off a successful create. Read-only, 0 credits. Needs Google Ads connected (Merchant Center rides the same connection).",
+    description: "The sale and discount promotions on a Merchant Center account, with each one's PER-DESTINATION status and any issues Google has raised against it. GOOGLE VALIDATES PROMOTIONS ASYNCHRONOUSLY, so 'created' and 'running' are different states and only destinationStatuses tells them apart — never report a sale as live off a successful create. Read-only, free. Needs Google Ads connected (Merchant Center rides the same connection).",
     inputSchema: {
       merchantCenterId: z.string().describe('from list_merchant_accounts'),
       limit: z.number().optional().describe('up to 250, default 50'),
@@ -14372,7 +14391,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('merchant_issue_help', {
     title: "Google's own fix steps for a Merchant Center issue",
-    description: "GOOGLE'S OWN FIX STEPS, not just the name of the problem. list_merchant_issues stops at the symptom; this returns the remediation content Google writes for each issue, plus the ACTIONS available on it — request a review, claim the website, edit a named attribute — with the exact opaque ids trigger_merchant_issue_action needs. Pass an offerId (with feedLabel, and contentLanguage if it is not 'en') for one PRODUCT's issues, or leave it off for the ACCOUNT's. The fix text is Google's and is relayed verbatim: RELAY IT, do not paraphrase a remediation step into something that sounds simpler. Read-only, 0 credits.",
+    description: "GOOGLE'S OWN FIX STEPS, not just the name of the problem. list_merchant_issues stops at the symptom; this returns the remediation content Google writes for each issue, plus the ACTIONS available on it — request a review, claim the website, edit a named attribute — with the exact opaque ids trigger_merchant_issue_action needs. Pass an offerId (with feedLabel, and contentLanguage if it is not 'en') for one PRODUCT's issues, or leave it off for the ACCOUNT's. The fix text is Google's and is relayed verbatim: RELAY IT, do not paraphrase a remediation step into something that sounds simpler. Read-only, free.",
     inputSchema: {
       merchantCenterId: z.string().describe('from list_merchant_accounts'),
       offerId: z.string().optional().describe("for one PRODUCT's issues; omit for the account's issues"),
@@ -14699,9 +14718,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Google Ads GAQL report',
     description: 'Run a GAQL (Google Ads Query Language) report for detailed performance breakdowns — ad groups, ads, keywords, search terms, demographics, geo. Pass customerId + a GAQL query (SELECT … FROM <resource> WHERE segments.date DURING LAST_30_DAYS). FROM takes any GAQL resource (campaign, ad_group, ad_group_ad, keyword_view, ad_group_criterion, search_term_view, asset_group, …); fields must exist on it, and a query error returns Google’s reason plus the field reference. Campaign network settings (Search partners / Display) are readable here as campaign.network_settings.* and changed with set_google_ads_networks. cost_micros is micros — divide by 1,000,000 for the account currency. Reach (metrics.unique_users, unique_users_two_plus…ten_plus, cross_device_conversions) reads FROM campaign or customer and is never summed across rows; the reply notes its window limits. Lead form submissions: list_google_ads_lead_submissions. Read-only, free.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       query: z.string().describe('GAQL, e.g. "SELECT ad_group.name, metrics.clicks, metrics.cost_micros FROM ad_group WHERE segments.date DURING LAST_7_DAYS"'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { customerId: z.string().optional(), count: z.number().optional(), rows: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -14737,7 +14756,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }).optional();
   server.registerTool('google_ads_change_history', {
     title: 'What changed on a Google Ads account, and when',
-    description: 'WHAT CHANGED ON THE ACCOUNT, AND WHEN — the answer to "performance fell off a cliff on Tuesday, what happened?". source:"change_event" (default) is FIELD-LEVEL over the last 30 days: the change time, who made it, from which client (web UI, API, scripts, bulk upload, automated rule), whether it was a CREATE / UPDATE / REMOVE, and exactly which fields moved — with detail:true it also carries the old and new resource snapshots. source:"change_status" reaches 90 days and is the ONLY one that catches GOOGLE ADS EDITOR and criterion-level edits: Google documents change_event as NEVER returning Editor changes, so an Editor-managed account looks completely untouched there. CHECK BOTH BEFORE TELLING ANYONE NOTHING CHANGED. An unknown source is refused by name; the 30/90-day windows and Google\u2019s own 10,000-row cap are enforced here with the reason instead of surfacing as an unreadable Google error, and a change takes up to three minutes to appear. Neither resource carries any metric or segment, so this says what changed, never what it cost. Read-only, 0 credits.',
+    description: 'WHAT CHANGED ON THE ACCOUNT, AND WHEN — the answer to "performance fell off a cliff on Tuesday, what happened?". source:"change_event" (default) is FIELD-LEVEL over the last 30 days: the change time, who made it, from which client (web UI, API, scripts, bulk upload, automated rule), whether it was a CREATE / UPDATE / REMOVE, and exactly which fields moved — with detail:true it also carries the old and new resource snapshots. source:"change_status" reaches 90 days and is the ONLY one that catches GOOGLE ADS EDITOR and criterion-level edits: Google documents change_event as NEVER returning Editor changes, so an Editor-managed account looks completely untouched there. CHECK BOTH BEFORE TELLING ANYONE NOTHING CHANGED. An unknown source is refused by name; the 30/90-day windows and Google\u2019s own 10,000-row cap are enforced here with the reason instead of surfacing as an unreadable Google error, and a change takes up to three minutes to appear. Neither resource carries any metric or segment, so this says what changed, never what it cost. Read-only, free.',
     inputSchema: {
       customerId: z.string().optional().describe('10-digit account id \u2014 omit to use the brand\u2019s selected default account'),
       source: z.enum(['change_event', 'change_status']).optional().describe('default change_event (30 days, field-level). change_status is 90 days and is the only one that sees Google Ads Editor.'),
@@ -14745,7 +14764,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       until: z.string().optional().describe('YYYY-MM-DD, default today'),
       limit: z.number().optional().describe('rows, max 10000 \u2014 Google\u2019s own ceiling, and the clamp is reported'),
       detail: z.boolean().optional().describe('change_event only \u2014 include the old/new resource snapshots'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), customerId: z.string().optional(), source: z.string().optional(), count: z.number().optional(), rows: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -14758,7 +14777,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Build a campaign on a connected Google Ads account. ALWAYS created PAUSED — it spends NOTHING until you enable it with set_google_ads_status(confirm:true). Google\'s object graph is campaign -> ad group -> ad, so a campaign ON ITS OWN CANNOT SERVE AN IMPRESSION: pass adGroup{name, ad{headlines,descriptions,finalUrls}, keywords[]} and this builds budget + campaign + location/language targeting + ad group + ad + keywords in ONE ATOMIC operation (if any part is rejected, nothing at all is created — no half-built campaign to clean up). Also here: bidding strategy, locations by NAME ("United States", "Toronto" — resolved for you), languages, and start/end dates. Google requires 3–15 headlines (≤30 chars) and 2–4 descriptions (≤90 chars) on a search ad. Everything is READ BACK from Google before you are told it exists; print the returned note verbatim, and if it says the campaign cannot serve yet, say that rather than calling it a finished ad. Before building on an account for the first time, run the ad account health check, which says whether it can run ads (status, payment method, spending limit, rejected ads).',
     inputSchema: {
       customerId: z.string().optional().describe('10-digit account id (from list_google_ads_campaigns) — omit to use the brand’s selected default account'),
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       dailyBudgetUsd: z.number().optional().describe('daily budget in the ACCOUNT’s currency (historical name — not necessarily USD; 1–100000) — creates a budget inline; required unless budgetResourceName is given'),
       budgetResourceName: z.string().optional().describe('reuse an existing budget instead of creating one'),
       channelType: z.enum(['SEARCH', 'DISPLAY']).optional().describe('default SEARCH'),
@@ -14775,7 +14794,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       urlCustomParameters: z.record(z.string(), z.string()).optional().describe('up to 8 custom parameters, used in URLs as {_key}'),
       containsEuPoliticalAds: z.boolean().optional().describe('EU Political Advertising Regulation declaration. Google REQUIRES one on every campaign. Default false (a normal commercial ad) — set true ONLY for genuine EU political advertising'),
       dryRun: z.boolean().optional().describe('validate the WHOLE tree against Google without creating anything. Nothing is written and no budget is consumed'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), campaignResourceName: z.string().optional(), campaignId: z.string().optional(), status: z.string().optional(), budgetResourceName: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -14789,14 +14808,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       customerId: z.string().optional().describe('omit to use the brand’s selected default account'),
       campaignId: z.string().describe('the campaign this ad group belongs to'),
-      name: z.string().optional().describe('ad group name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       cpcBidUsd: z.number().optional().describe('max CPC for this ad group — omit to inherit the campaign bidding'),
       status: z.enum(['ENABLED', 'PAUSED']).optional().describe('default PAUSED'),
       ad: z.object(gadsAdShape).optional().describe('build the ad in the same atomic call'),
       keywords: gadsKeywordShape.optional().describe('a SEARCH ad group with no keywords never shows'),
       confirm: z.boolean().optional().describe('required true when the parent campaign is already LIVE (ENABLED) and this object would serve immediately (it starts spend)'),
       dryRun: z.boolean().optional().describe('true = validate with Google and create nothing'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), adGroupId: z.string().optional(), adGroupResourceName: z.string().optional(), status: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -14814,7 +14833,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       status: z.enum(['ENABLED', 'PAUSED']).optional().describe('default PAUSED'),
       confirm: z.boolean().optional().describe('required true when the parent campaign is already LIVE (ENABLED) and this object would serve immediately (it starts spend)'),
       dryRun: z.boolean().optional().describe('true = validate with Google and create nothing'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), adId: z.string().optional(), adResourceName: z.string().optional(), type: z.string().optional(), status: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -14831,7 +14850,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       keywords: gadsKeywordShape.describe('the keywords to add'),
       confirm: z.boolean().optional().describe('required true when the parent campaign is already LIVE (ENABLED) and this object would serve immediately (it starts spend)'),
       dryRun: z.boolean().optional().describe('true = validate with Google and create nothing'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), adGroupId: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -14850,8 +14869,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
       languages: z.array(z.string()).optional().describe('ISO language codes, e.g. ["en","es"]'),
       countryCode: z.string().optional().describe('2-letter hint to disambiguate a city name, e.g. CA for "London"'),
       confirm: z.boolean().optional().describe('REQUIRED true to change a LIVE (ENABLED) campaign'),
-      dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      dryRun: z.boolean().optional().describe('only check it with Google'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), campaignId: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -14871,8 +14890,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
       maxCpcUsd: z.number().optional().describe('MAXIMIZE_CLICKS — the max CPC ceiling; REQUIRED when switching an existing campaign to it'),
       enhancedCpc: z.boolean().optional().describe('DO NOT SET true — Google retired Enhanced CPC for new campaigns and answers OPERATION_NOT_PERMITTED_FOR_CONTEXT; Hermoso refuses it up front with the reason. Use MAXIMIZE_CONVERSIONS / TARGET_CPA instead.'),
       confirm: z.boolean().optional().describe('REQUIRED true to change a LIVE (ENABLED) campaign'),
-      dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      dryRun: z.boolean().optional().describe('only check it with Google'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), campaignId: z.string().optional(), biddingStrategyType: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -14886,7 +14905,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       query: z.string().describe('one location name, or several comma-separated (up to 25)'),
       countryCode: z.string().optional().describe('2-letter hint, e.g. CA to disambiguate "London"'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { count: z.number().optional(), locations: z.array(z.any()).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -14899,12 +14918,12 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Set a Google Ads campaign budget',
     description: 'Create a new daily budget, or change an existing budget’s daily amount (pass budgetResourceName). Raising the budget on a LIVE (ENABLED) campaign increases real spend immediately — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show the campaign name and the new daily amount) before sending confirm:true. Creating a budget or lowering one on a paused campaign is safe.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       dailyBudgetUsd: z.number().describe('daily budget in the ACCOUNT’s currency (historical name — not necessarily USD; 1–100000)'),
       budgetResourceName: z.string().optional().describe('existing budget to UPDATE — omit to CREATE a new budget'),
       name: z.string().optional().describe('name for a newly created budget'),
       confirm: z.boolean().optional().describe('REQUIRED true to raise the budget of a LIVE campaign'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), budgetResourceName: z.string().optional(), currency: z.string().optional().describe('the account currency the budget is in'), dailyBudget: z.number().optional(), dailyBudgetUsd: z.number().optional().describe('historical name: the same amount, in `currency`, NOT necessarily USD') },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -14916,7 +14935,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Enable, pause or remove a Google Ads campaign / ad group / ad',
     description: 'Turn a campaign, AD GROUP, AD or one KEYWORD ON (ENABLED), OFF (PAUSED) or REMOVED. Pass level:"campaign" + campaignId, level:"adGroup" + adGroupId, level:"ad" + BOTH adGroupId and adId (Google keys an ad by adGroupId~adId), or level:"keyword" + BOTH adGroupId and keywordId. ENABLING (status:"ENABLED") STARTS REAL AD SPEND. Follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show the campaign name and daily budget) before sending confirm:true. Pausing is always safe. REMOVED is PERMANENT in Google Ads and is handled by the same gate as delete_google_ads_object — call it once WITHOUT confirm to see what goes with it, and expect to echo back the object’s name and child count when it has children, is live, or has spent. The resulting status is READ BACK from Google before you are told it took.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       level: z.enum(['campaign', 'adGroup', 'ad', 'keyword']).optional().describe('what to change — default campaign'),
       campaignId: z.string().optional().describe('campaign id (level:"campaign")'),
       adGroupId: z.string().optional().describe('ad group id (level:"adGroup", or with adId for level:"ad")'),
@@ -14927,7 +14946,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       confirm: z.boolean().optional().describe('REQUIRED true to ENABLE (real spend) or to REMOVE (permanent)'),
       confirmName: z.string().optional().describe('when archiving or removing: its EXACT name, as the unconfirmed call names it. Required when it has children or is live'),
       confirmChildren: z.number().optional().describe('when archiving or removing: the exact number of children the unconfirmed call reported. Required when it has any'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), level: z.string().optional(), resourceName: z.string().optional(), status: z.string().optional(), verifiedStatus: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -14950,7 +14969,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       })).optional().describe('for set: one entry per campaign type'),
       confirm: z.boolean().optional().describe('REQUIRED true for set and clear, after the user approved'),
       dryRun: z.boolean().optional().describe('validate with Google, write nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), changed: z.boolean().optional(), eligible: z.boolean().nullable().optional(), settings: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -14964,7 +14983,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       listingId: z.string().describe('numeric Business Profile location id'),
       customerId: z.string().optional().describe('10-digit account id (dashes ok); omit to use the brand’s selected default account'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), eligible: z.boolean().optional(), reasons: z.array(z.any()).optional(), goals: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -14976,14 +14995,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Change where a Google Ads campaign serves (Search partners / Display)',
     description: 'Change WHERE an existing Google Ads campaign serves: Google Search, Search partners (target_search_network) and the Display Network (target_content_network), each true/false. The classic use is turning Search partners OFF on a Search campaign, or Display off. Current settings are read first and a no-op says so. On a LIVE (ENABLED) campaign this moves real spend on the next auction — show the user the before -> after, get an explicit yes, then call again with confirm:true. dryRun:true validates with Google and writes nothing. The result is READ BACK from Google before you are told it took; Google’s own rules (a Display campaign cannot take Google Search on, a Search campaign keeps Google Search on) are relayed by name.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       campaignId: z.string().describe('the campaign to change'),
       googleSearch: z.boolean().optional().describe('serve on Google Search (target_google_search)'),
       searchPartners: z.boolean().optional().describe('serve on Google search partner sites (target_search_network)'),
       display: z.boolean().optional().describe('serve on the Google Display Network (target_content_network)'),
       confirm: z.boolean().optional().describe('REQUIRED true to change a LIVE (ENABLED) campaign'),
       dryRun: z.boolean().optional().describe('validate with Google, write nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), campaignId: z.string().optional(), changed: z.boolean().optional(), networks: z.object({}).passthrough().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -15006,7 +15025,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       customerId: z.string().optional().describe('omit to use the selected default account'),
       confirm: z.boolean().optional().describe('true only after the user approved a change to a LIVE campaign or a delete'),
       dryRun: z.boolean().optional().describe('validate with Google, change nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -15027,7 +15046,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       customerId: z.string().optional().describe('omit to use the selected default account'),
       confirm: z.boolean().optional().describe('true only after the user approved a change to a LIVE campaign or a delete'),
       dryRun: z.boolean().optional().describe('validate with Google, change nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -15051,7 +15070,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       values: z.array(z.string()).optional(), mode: z.enum(['include', 'exclude']).optional().describe('include = only these; exclude = all but these'),
       level: z.number().optional().describe('productType / category level 1-5'), index: z.number().optional().describe('customAttribute index 0-4'),
       confirm: z.boolean().optional(), confirmName: z.string().optional().describe('remove: the group name exactly'), dryRun: z.boolean().optional(),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), assetGroupId: z.string().optional(), groups: z.array(z.any()).optional(), nodes: z.array(z.any()).nullable().optional(), assets: z.record(z.any()).nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -15092,7 +15111,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       customerId: z.string().optional().describe('omit to use the selected default account'),
       confirm: z.boolean().optional().describe('true only after the user approved a change to a LIVE campaign or a delete'),
       dryRun: z.boolean().optional().describe('validate with Google, change nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -15107,7 +15126,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       campaignId: z.string().describe("the campaign"),
       keywords: z.array(z.union([z.string(), z.object({ text: z.string(), matchType: z.enum(["BROAD", "PHRASE", "EXACT"]).optional() })])).optional().describe("keywords to add / remove, or the whole set for replace"),
       criterionIds: z.array(z.string()).optional().describe("remove by id (from list)"),
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits; omit for the brand's selected default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       confirm: z.boolean().optional().describe("true only after the user approved a change that can raise spend on a LIVE campaign"),
       dryRun: z.boolean().optional().describe("true = Google validates it and nothing changes"),
       loginCustomerId: z.string().optional().describe("manager (MCC) account id when acting through one; omit otherwise"),
@@ -15123,7 +15142,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       dailyBudget: z.number().optional().describe("create: the daily amount in the account currency"),
       budgetId: z.string().optional().describe("attach: the shared budget (from list)"),
       campaignIds: z.array(z.string()).optional().describe("attach: campaigns to move onto the budget"),
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits; omit for the brand's selected default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       confirm: z.boolean().optional().describe("true for a change that can raise spend on a LIVE campaign"),
       dryRun: z.boolean().optional().describe("true = Google validates it and nothing changes"),
       loginCustomerId: z.string().optional().describe("manager (MCC) account id when acting through one; omit otherwise"),
@@ -15139,7 +15158,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       cpcBidUsd: z.number().optional().describe("the keyword's own max CPC, account currency"),
       clearBid: z.boolean().optional().describe("true = drop its own bid and use the ad group's"),
       status: z.enum(["ENABLED", "PAUSED"]).optional().describe("ENABLED or PAUSED"),
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits; omit for the brand's selected default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       confirm: z.boolean().optional().describe("true only after the user approved a change that can raise spend on a LIVE campaign"),
       dryRun: z.boolean().optional().describe("true = Google validates it and nothing changes"),
       loginCustomerId: z.string().optional().describe("manager (MCC) account id when acting through one; omit otherwise"),
@@ -15230,7 +15249,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       customerId: z.string().optional().describe('omit to use the selected default account'),
       confirm: z.boolean().optional().describe('true only after the user approved a change to a LIVE campaign or a delete'),
       dryRun: z.boolean().optional().describe('validate with Google, change nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -15247,7 +15266,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       customerId: z.string().optional().describe('omit to use the selected default account'),
       confirm: z.boolean().optional().describe('true only after the user approved a change to a LIVE campaign or a delete'),
       dryRun: z.boolean().optional().describe('validate with Google, change nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -15258,7 +15277,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Remove a Google Ads campaign / ad group / ad / keyword / asset link / conversion action',
     description: 'PERMANENTLY remove a Google Ads object. Google has no HTTP delete — removal is a `remove` operation that puts the object in the terminal REMOVED state, which cannot be undone or re-enabled, so treat it as a delete. Levels: "campaign" + campaignId · "adGroup" + adGroupId · "ad" + adGroupId AND adId · "keyword" + adGroupId AND keywordId · "conversionAction" + conversionActionId · "campaignAsset"/"adGroupAsset" + the LINK’s full resourceName (get it from google_ads_report over campaign_asset / ad_group_asset — an asset id alone does not identify a link). THERE IS DELIBERATELY NO "asset" LEVEL: Google publishes no operation that deletes an Asset, only its links, so removing a link unlinks the asset and leaves it in the library. CALL IT WITHOUT confirm FIRST — nothing is removed and you get the object’s real name, status, LIFETIME SPEND and child counts read live from Google; show the user exactly that. A target with children, live delivery or real spend additionally needs confirmName (its exact name) and confirmChildren (the child count from that read-back). Removing a CAMPAIGN also removes its campaign-owned budget, and the note says whether it did. Removing the last ENABLED conversion action makes every smart-bidding campaign on the account undeliverable — the refusal says so. To stop delivery without removing, use set_google_ads_status(status:"PAUSED").',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       level: z.enum(['campaign', 'adGroup', 'ad', 'keyword', 'campaignAsset', 'adGroupAsset', 'conversionAction']).optional().describe('what to remove — default campaign'),
       campaignId: z.string().optional().describe('campaign id (level:"campaign")'),
       adGroupId: z.string().optional().describe('ad group id (level:"adGroup"; REQUIRED as the parent for "ad" and "keyword")'),
@@ -15268,8 +15287,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
       resourceName: z.string().optional().describe('full resource name — REQUIRED for campaignAsset / adGroupAsset, accepted for any level'),
       confirm: z.boolean().optional().describe('REQUIRED true — REMOVED is permanent'),
       confirmName: z.string().optional().describe('the object’s EXACT name, required when it has children / is live / has spent'),
-      confirmChildren: z.number().optional().describe('the exact number of children reported by the unconfirmed call, required when it has any'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      confirmChildren: z.number().optional().describe('exact child count the unconfirmed call reported; required when it has any'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), level: z.string().optional(), resourceName: z.string().optional(), deleted: z.boolean().optional(), verdict: z.string().optional(), budgetRemoved: z.string().optional(), blastRadius: z.record(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -15281,14 +15300,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload a creative to Google Ads',
     description: 'Add a creative to a Google Ads account’s ASSET LIBRARY so it can be used in ads. It does NOT have to be a Hermoso render — the user’s own creative is the normal case; the URL just has to be Hermoso-HOSTED because we fetch the bytes, so run any file of theirs through upload_file and pass the URL it returns. For an IMAGE, pass imageUrl (≤5MB); an arbitrary external/CDN URL is refused. For VIDEO, Google Ads uses YouTube-hosted videos — post the video to YouTube as UNLISTED first (post_to_youtube with privacy:"unlisted" — link-only, not public or searchable, and unlike "private" it CAN run as an ad), then pass its youtubeVideoId here. For a PLAYABLE (App campaigns), pass playableUrl: an HTML5 zip with <!DOCTYPE html>, an ad.orientation meta tag and no outside files except Google\'s own (exitapi.js, Google Fonts); add appAdId to put it on an App ad. Returns the asset resource name. Pass customerId (from list_google_ads_campaigns).',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       imageUrl: z.string().optional().describe('a Hermoso-hosted image URL for an IMAGE asset (≤5MB) — a Hermoso render, or the user’s OWN creative put through upload_file first. An arbitrary external/CDN URL is refused.'),
       youtubeVideoId: z.string().optional().describe('a YouTube video id for a VIDEO asset (post_to_youtube first)'),
       playableUrl: z.string().optional().describe('PLAYABLE: link to an HTML5 zip (any public https URL or upload_file). Checked against Google\'s rules, then Google\'s own free validation, then created as a MEDIA_BUNDLE asset'),
       appAdId: z.string().optional().describe('also add the playable to this App ad (App campaigns for installs only)'),
       assetResourceName: z.string().optional().describe('with appAdId: add a playable already in the asset library instead of uploading one'),
       name: z.string().optional().describe('asset name'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), assetResourceName: z.string().optional(), kind: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -15300,7 +15319,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Google Ads conversion action',
     description: 'Create a CONVERSION ACTION — the thing that tells Google what counts as a result on this account. This is a PREREQUISITE, not a nicety: MAXIMIZE_CONVERSIONS, MAXIMIZE_CONVERSION_VALUE, TARGET_CPA, TARGET_ROAS and every Performance Max campaign are undeliverable without one, because Google has nothing to optimise toward. type WEBPAGE (a purchase / lead / signup on the site — the normal choice), UPLOAD_CLICKS or UPLOAD_CALLS; every other Google conversion type (Firebase, Google Analytics 4, Floodlight, store visits) is READ-ONLY and is created in those products, not here. Set category to what actually happened (PURCHASE, SUBMIT_LEAD_FORM, SIGNUP, BOOK_APPOINTMENT…) and defaultValueUsd when a conversion has a known worth — TARGET_ROAS has nothing to maximise without a value. Created ENABLED and counted in "conversions" by default, because a conversion action that is neither records nothing. It CANNOT SERVE AN AD and cannot spend a cent, so it needs no confirmation. A WEBPAGE action records NOTHING until its Google tag is installed on the site — say that when you report it.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       name: z.string().describe('what the user calls this result, e.g. "Purchase", "Demo request"'),
       type: z.enum(['WEBPAGE', 'UPLOAD_CLICKS', 'UPLOAD_CALLS']).optional().describe('default WEBPAGE — a conversion that happens on the website'),
       category: z.enum(['DEFAULT', 'PAGE_VIEW', 'PURCHASE', 'SIGNUP', 'DOWNLOAD', 'ADD_TO_CART', 'BEGIN_CHECKOUT', 'SUBSCRIBE_PAID', 'PHONE_CALL_LEAD', 'IMPORTED_LEAD', 'SUBMIT_LEAD_FORM', 'BOOK_APPOINTMENT', 'REQUEST_QUOTE', 'GET_DIRECTIONS', 'OUTBOUND_CLICK', 'CONTACT', 'ENGAGEMENT', 'STORE_VISIT', 'STORE_SALE', 'QUALIFIED_LEAD', 'CONVERTED_LEAD', 'YOUTUBE_FOLLOW_ON_VIEWS']).optional().describe('what kind of result this is, default DEFAULT. Google Ads v25\u2019s IN_APP_AD_REVENUE is not offered: Google refuses it on every type this tool creates, and it comes only from a linked Firebase app (FIREBASE_ANDROID/IOS_APP_AD_IMPRESSION), which list_google_ads_conversion_actions reads like any other'),
@@ -15314,7 +15333,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       includeInConversionsMetric: z.boolean().optional().describe('default true — false makes smart bidding IGNORE it'),
       primaryForGoal: z.boolean().optional().describe('default true — whether this action is biddable for its category'),
       dryRun: z.boolean().optional().describe('validate against Google and create NOTHING'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), conversionActionId: z.string().optional(), conversionActionResourceName: z.string().optional(), status: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -15326,9 +15345,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List Google Ads conversion actions',
     description: 'List the conversion actions on a Google Ads account and say plainly whether smart bidding can work there. Call this BEFORE proposing MAXIMIZE_CONVERSIONS / MAXIMIZE_CONVERSION_VALUE / TARGET_CPA / TARGET_ROAS or any Performance Max campaign: an account with no ENABLED conversion action that counts toward "conversions" cannot optimise on any of them, and the campaign would spend its budget without ever learning. Shows each action’s status, type, category, counting type, and whether it counts toward "conversions". Read-only, free.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       includeRemoved: z.boolean().optional().describe('also list REMOVED conversion actions'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), usableCount: z.number().optional(), canRunSmartBidding: z.boolean().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -15340,7 +15359,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Google Ads Customer Match lists',
     description: "Google Ads CUSTOMER MATCH lists on the brand's own Google Ads account, through Google's Data Manager API. action list (every audience list with its Customer Match match rate and sizes), get (one list: status, match rate, search/display/YouTube/Gmail sizes), create (an EMPTY contact-information list: name, description, membershipDays; validateOnly checks it without creating), delete (confirm:true; cannot be undone). Fill a list with upload_google_ads_customer_list, then target or exclude it with set_google_ads_audiences. Sizes take 6 to 48 hours and a list needs 100+ matched people to serve. Free.",
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       action: z.enum(['list', 'get', 'create', 'delete']).optional().describe('list (default), get, create or delete'),
       listId: z.string().optional().describe('get / delete: the list id from action list'),
       name: z.string().optional().describe('create: unique on the account'),
@@ -15348,7 +15367,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       membershipDays: z.number().optional().describe('create: whole days a person stays on the list; omit for Google’s maximum'),
       validateOnly: z.boolean().optional().describe('create: check it without creating'),
       confirm: z.boolean().optional().describe('delete: required true, after the user agreed'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), customerId: z.string().optional(), count: z.number().optional(), listId: z.string().optional(), deleted: z.boolean().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -15360,7 +15379,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload customers into a Google Ads Customer Match list',
     description: "Add people to (action add, the default) or remove them from (action remove) a Google Ads Customer Match list, so campaigns can target or exclude them. Pass PLAIN emails, E.164 phones (+15551234567) or members [{email, phone, firstName, lastName, countryCode, postalCode}] (an address needs all four of the last); Hermoso normalizes them to Google's published rules (lowercase and trim; gmail.com dots and +tags removed) and SHA-256 hashes them, so only digests leave Hermoso. Already-hashed 64-hex values pass through. Up to 10,000 people per call. ADD NEEDS acceptTerms:true: show the user Google's Customer Match policy (https://support.google.com/adspolicy/answer/6299717) and get their agreement first. validateOnly:true checks the upload without changing the list. Returns a requestId for google_ads_upload_status. Free.",
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       listId: z.string().describe('the Customer Match list (google_ads_customer_lists)'),
       action: z.enum(['add', 'remove']).optional().describe('add (default) or remove these people'),
       emails: z.array(z.string()).optional().describe('PLAIN emails, normalized and SHA-256 hashed inside Hermoso'),
@@ -15368,7 +15387,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       members: z.array(z.object({ email: z.string().optional(), phone: z.string().optional(), firstName: z.string().optional(), lastName: z.string().optional(), countryCode: z.string().optional(), postalCode: z.string().optional() })).optional().describe('people with several identifiers; an address needs firstName, lastName, countryCode and postalCode together'),
       acceptTerms: z.boolean().optional().describe('REQUIRED true to add: the user agreed to Google’s Customer Match policy'),
       validateOnly: z.boolean().optional().describe('check the upload without changing the list'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), listId: z.string().optional(), action: z.string().optional(), requestId: z.string().nullable().optional(), supplied: z.number().optional(), sent: z.number().optional(), rejected: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -15380,11 +15399,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload offline conversions to Google Ads',
     description: "Upload offline or enhanced conversions (sales, qualified leads) into the brand's Google Ads account through Google's Data Manager API, which replaced the Google Ads API upload for new integrations. conversionActionId must be an UPLOAD_CLICKS conversion action (\"Website (Import from clicks)\"; list_google_ads_conversion_actions, or create_google_ads_conversion_action type UPLOAD_CLICKS). Each event needs a time (eventTime: unix seconds or ISO) and something Google can match: a gclid / gbraid / wbraid, or the customer's email or E.164 phone (hashed in Hermoso before sending); optional eventId (Google's transactionId: a repeat counts as an adjustment, not a second sale), value + currency, actionSource. Up to 2,000 per call. validateOnly:true checks without recording. Free.",
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       conversionActionId: z.string().describe('an UPLOAD_CLICKS conversion action id'),
       events: z.array(z.object({ eventTime: z.union([z.string(), z.number()]).describe('unix seconds or ISO'), gclid: z.string().optional(), gbraid: z.string().optional(), wbraid: z.string().optional(), email: z.string().optional(), phone: z.string().optional(), eventId: z.string().optional().describe('order / lead id; Google’s transactionId'), value: z.number().optional(), currency: z.string().optional(), actionSource: z.string().optional().describe('web, app, offline, phone_call …') }).passthrough()).describe('1 to 2000 conversions'),
       validateOnly: z.boolean().optional().describe('check without recording'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), conversionActionId: z.string().optional(), sent: z.number().optional(), requestId: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -15406,7 +15425,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add sitelinks, callouts, call, promotion, price, lead-form and brand assets to Google Ads',
     description: 'Add ASSETS (extensions) to a Google Ads campaign, ad group or the whole account (level:"customer") — and ATTACH them, which is what makes them show. Pass assetType plus assets[]: SITELINK {linkText ≤25, finalUrl, description1/2}; CALLOUT {calloutText ≤25}; STRUCTURED_SNIPPET {header, values[] ≥3}; CALL {phoneNumber, countryCode, conversionReportingState?, conversionAction?, adSchedule?} (level:"customer" puts the number on every campaign); PROMOTION {promotionTarget ≤20, percentOff OR moneyAmountOff, finalUrl, promotionCode?, occasion?, startDate?, endDate?}; PRICE {priceType, offerings[3–8] of {header ≤25, description ≤25, price, unit?, finalUrl}}; LEAD_FORM {businessName, headline, description, privacyPolicyUrl, callToActionType, callToActionDescription, finalUrl, fields?}; BUSINESS_NAME {businessName ≤25}; BUSINESS_LOGO {image: a square Hermoso image}. Or link existing ones with assetResourceNames[]. Edit, pause or detach later with manage_google_ads_assets. (Google does not let apps attach Search image extensions; images go through Performance Max, Demand Gen and display ads.) Assets and links go up in ONE atomic operation, so a rejected link never strands an orphan asset, and the links are READ BACK from Google before you are told they exist. Attaching a live asset to a LIVE (ENABLED) campaign changes what that ad shows on the very next auction — show the user what would appear, get an explicit yes, then pass confirm:true. On a paused campaign it never needs confirmation.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       assetType: z.enum(['SITELINK', 'CALLOUT', 'STRUCTURED_SNIPPET', 'CALL', 'PROMOTION', 'PRICE', 'LEAD_FORM', 'BUSINESS_NAME', 'BUSINESS_LOGO']).describe('what kind of asset to create and attach'),
       level: z.enum(['campaign', 'adGroup', 'customer']).optional().describe('where to attach it — follows the id you pass; customer = every campaign on the account'),
       campaignId: z.string().optional().describe('campaign id (level:"campaign")'),
@@ -15437,7 +15456,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       status: z.enum(['ENABLED', 'PAUSED']).optional().describe('the LINK status — default ENABLED'),
       confirm: z.boolean().optional().describe('set true ONLY after the user approved changing what a LIVE campaign shows'),
       dryRun: z.boolean().optional().describe('validate against Google and create NOTHING'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), created: z.number().optional(), linked: z.number().optional(), fieldType: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -15447,13 +15466,13 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('google_ads_recommendations', {
     title: 'Google Ads recommendations + optimization score',
-    description: 'Google Ads’ own advice for the account: the optimization score (account and per campaign), every open recommendation with what applying it would change (budget $X -> $Y, a keyword, a bid target, a Google-written ad) and Google’s weekly impact estimate, each tagged spend (changes what the account buys) or serves (changes what an ad shows), plus which types Google is auto-applying by itself. An empty list means Google has no advice yet, never that the account is optimal. Ids go stale fast, so act on a fresh read. Read-only, 0 credits.',
+    description: 'Google Ads’ own advice for the account: the optimization score (account and per campaign), every open recommendation with what applying it would change (budget $X -> $Y, a keyword, a bid target, a Google-written ad) and Google’s weekly impact estimate, each tagged spend (changes what the account buys) or serves (changes what an ad shows), plus which types Google is auto-applying by itself. An empty list means Google has no advice yet, never that the account is optimal. Ids go stale fast, so act on a fresh read. Read-only, free.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id, omit for the brand’s default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       campaignId: z.string().optional().describe('only recommendations for this campaign'),
       types: z.array(z.string()).optional().describe('recommendation types, e.g. CAMPAIGN_BUDGET, KEYWORD; an unknown one is refused by name'),
       includeDismissed: z.boolean().optional().describe('also show dismissed ones'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), optimizationScore: z.number().nullable().optional(), count: z.number().optional(), byClass: z.record(z.any()).optional(), recommendations: z.array(z.any()).optional(), autoApply: z.array(z.any()).nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -15465,39 +15484,39 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Apply / dismiss Google Ads recommendations, or set auto-apply',
     description: 'Act on Google Ads recommendations by id. action:"apply" makes the change live immediately with no undo. Any spend-type recommendation (budget, bidding, keywords, network or audience expansion, new campaigns) or one touching a LIVE campaign is refused until the user says yes: call once without confirm, show the returned list, then call again with confirm:true and the confirmCount it named. The count is re-checked against a fresh read, and if any id is no longer on offer NOTHING is applied. action:"dismiss" only takes advice off the list and needs no confirm. action:"auto_apply" with autoApply:{TYPE:true|false} lets Google apply that type by itself; turning one ON needs confirm:true, OFF never does. dryRun validates and changes nothing. 0 credits.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id, omit for the brand’s default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       action: z.enum(['apply', 'dismiss', 'auto_apply']).describe('apply (live now; spend types need confirm), dismiss (remove from list), or auto_apply (set auto-apply per type)'),
       recommendationIds: z.array(z.string()).optional().describe('apply/dismiss: ids from google_ads_recommendations, max 100; there is no "apply everything"'),
       autoApply: z.record(z.boolean()).optional().describe('auto_apply: {RECOMMENDATION_TYPE: true|false}'),
       confirm: z.boolean().optional().describe('the user saw the list and said yes'),
       confirmCount: z.number().optional().describe('apply: echo the count the unconfirmed call reported'),
       dryRun: z.boolean().optional().describe('validate and change nothing'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), needsConfirmation: z.boolean().optional(), confirmCount: z.number().optional(), applied: z.array(z.string()).optional(), dismissed: z.array(z.string()).optional(), failed: z.array(z.any()).optional(), preflight: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/recommendations/manage', a); return ok(d.note, d); }));
   server.registerTool('preview_google_ads_ad', {
     title: 'Shareable Google Ads preview link',
-    description: 'A shareable Google preview link (viewable with no Google Ads login, good for client approval) for a Performance Max asset group, or for a YouTube video ad. Google cannot preview Search or Display ads (RSA/RDA), and that is refused by name for free. Links expire and cannot be embedded in an iframe. Read-only, 0 credits.',
+    description: 'A shareable Google preview link (viewable with no Google Ads login, good for client approval) for a Performance Max asset group, or for a YouTube video ad. Google cannot preview Search or Display ads (RSA/RDA), and that is refused by name for free. Links expire and cannot be embedded in an iframe. Read-only, free.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id, omit for the brand’s default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       assetGroupIds: z.array(z.string()).optional().describe('Performance Max asset group ids'),
       adId: z.string().optional().describe('a YouTube video ad id'),
       adGroupId: z.string().optional().describe('its ad group id'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), previews: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/preview', a); return ok(d.note, d); }));
   server.registerTool('google_ads_policy_issues', {
     title: 'Why Google rejected or limited an ad',
-    description: 'WHY Google rejected or limited something: every DISAPPROVED or APPROVED_LIMITED ad, asset (headlines, images, sitelinks, Performance Max assets) and keyword on the account or one campaign, with Google’s policy topic, its effect, the evidence (offending text, a broken landing page and its HTTP code, restricted countries) and appeal state. includeApproved lists everything. Read-only, 0 credits.',
+    description: 'WHY Google rejected or limited something: every DISAPPROVED or APPROVED_LIMITED ad, asset (headlines, images, sitelinks, Performance Max assets) and keyword on the account or one campaign, with Google’s policy topic, its effect, the evidence (offending text, a broken landing page and its HTTP code, restricted countries) and appeal state. includeApproved lists everything. Read-only, free.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id, omit for the brand’s default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       campaignId: z.string().optional().describe('only this campaign'),
       includeApproved: z.boolean().optional().describe('list approved and pending items too'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), issues: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -15511,7 +15530,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       level: z.enum(['campaign', 'adGroup', 'customer']).optional().describe('campaign, adGroup or customer; follows the id you pass'), campaignId: z.string().optional().describe('campaign id, when level is campaign'), adGroupId: z.string().optional().describe('ad group id, when level is adGroup'),
       assetId: z.string().optional().describe('asset id, from the list action'), fieldType: z.string().optional().describe('the link field type from list, e.g. CALL, SITELINK'),
       assetType: z.string().optional().describe('update — the asset kind'), asset: z.record(z.string(), z.any()).optional().describe('update — the new content'),
-      confirm: z.boolean().optional().describe("true only after the user agreed to change a LIVE campaign's assets"), dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      confirm: z.boolean().optional().describe("true only after the user agreed to change a LIVE campaign's assets"), dryRun: z.boolean().optional().describe('only check it with Google'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/assets/manage', a); return ok(d.note || 'Done.', d); }));
@@ -15523,7 +15542,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       level: z.enum(['campaign', 'adGroup', 'ad']).optional().describe('follows the id you pass'),
       finalUrlSuffix: z.string().optional().describe('UTM string appended to every click, e.g. utm_source=google&utm_medium=cpc; empty string clears it'), trackingUrlTemplate: z.string().optional().describe('click-tracking redirect template, e.g. {lpurl}?src=x; empty string clears it'), urlCustomParameters: z.record(z.string(), z.string()).optional().describe('up to 8 custom URL parameters as a key/value object, used in URLs as {_key}'),
       utmDefault: z.boolean().optional().describe('true = apply the standard UTMs (utm_source, utm_medium, utm_campaign, utm_id, utm_content)'), confirm: z.boolean().optional().describe('needed to change the tracking redirect on a LIVE campaign'),
-      dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id when acting through a manager account; omit otherwise'),
+      dryRun: z.boolean().optional().describe('only check it with Google'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/tracking', a); return ok(d.note || 'Done.', d); }));
@@ -15540,7 +15559,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       userLists: z.array(z.string()).optional().describe('user list ids to include in an audience (create_audience), from action search'), interests: z.array(z.string()).optional().describe('interest ids (affinity or in-market) to include in an audience, from action search'), customSegments: z.array(z.string()).optional().describe('custom segment ids to include in an audience, from action search'),
       ages: z.array(z.string()).optional().describe('age ranges to include: 18-24, 25-34, 35-44, 45-54, 55-64, 65+ or unknown'), genders: z.array(z.enum(['male', 'female', 'unknown'])).optional().describe('genders to include: male, female or unknown'),
       kind: z.enum(['userList', 'customSegment']).optional().describe('remove'), id: z.string().optional().describe('remove'),
-      confirm: z.boolean().optional().describe('true to actually remove the list or segment (action remove only)'), dryRun: z.boolean().optional().describe('true = validate with Google and create or remove nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      confirm: z.boolean().optional().describe('true to actually remove the list or segment (action remove only)'), dryRun: z.boolean().optional().describe('true = validate with Google and create or remove nothing'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/audience', a); return ok(d.note || 'Done.', d); }));
@@ -15548,12 +15567,12 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Target or exclude audiences on Google Ads',
     description: 'Who a Google Ads campaign reaches. adGroupId (Search/Display): userLists, interests (affinity/in-market ids), customSegments (Display only), mode "observation" (report, do not narrow — default on Search) or "targeting" (narrow to them); Demand Gen ad groups take audiences[] ids. assetGroupId (Performance Max): audiences[] as signals and searchThemes[]. campaignId: exclusions only. exclude{userLists, interests, customSegments}, excludeAges ["18-24"…"65+","unknown"], excludeGenders, excludeIncomes (household income bands; with campaignId this is how a Performance Max campaign excludes them). remove[] takes criterion resource names from a call with no changes (which lists what is set). Narrowing a LIVE ad group needs confirm:true.',
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"), adGroupId: z.string().optional().describe('ad group to target (Search, Display or Demand Gen); one of adGroupId, assetGroupId, campaignId'), assetGroupId: z.string().optional().describe('Performance Max asset group id; audiences become signals there'), campaignId: z.string().optional().describe('campaign id; exclusions only'),
+      customerId: z.string().optional().describe("omit for the brand's default account"), adGroupId: z.string().optional().describe('ad group to target (Search, Display or Demand Gen); one of adGroupId, assetGroupId, campaignId'), assetGroupId: z.string().optional().describe('Performance Max asset group id; audiences become signals there'), campaignId: z.string().optional().describe('campaign id; exclusions only'),
       userLists: z.array(z.string()).optional().describe('user list ids to target on the ad group'), interests: z.array(z.string()).optional().describe('interest ids (affinity or in-market) to target on the ad group'), customSegments: z.array(z.string()).optional().describe('custom segment ids to target; Display ad groups only, Search refuses them'), audiences: z.array(z.string()).optional().describe('audience ids from manage_google_ads_audience (create_audience) for Demand Gen or Performance Max'),
       searchThemes: z.array(z.string()).optional().describe('search theme phrases for a Performance Max asset group, up to 50, 10 words or fewer each'), mode: z.enum(['observation', 'targeting']).optional().describe('observation (report only, default on Search) or targeting (narrow delivery to these audiences)'),
       exclude: z.object({ userLists: z.array(z.string()).optional().describe('user list ids to exclude'), interests: z.array(z.string()).optional().describe('interest ids to exclude'), customSegments: z.array(z.string()).optional().describe('custom segment ids to exclude') }).optional().describe('audiences to exclude from the ad group or campaign: {userLists, interests, customSegments} ids'),
       excludeAges: z.array(z.string()).optional().describe('age ranges to exclude: 18-24, 25-34, 35-44, 45-54, 55-64, 65+ or unknown'), excludeGenders: z.array(z.string()).optional().describe('genders to exclude: male, female or unknown'), excludeIncomes: z.array(z.string()).optional().describe('household income bands to exclude: top10 (the highest-income 10% of households), 11-20, 21-30, 31-40, 41-50, lower50 (the lower half) or unknown'), remove: z.array(z.string()).optional().describe('criterion resource names to remove; a call with no other changes lists the current ones'),
-      confirm: z.boolean().optional().describe('true to approve a change that alters who a live ad group reaches'), dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      confirm: z.boolean().optional().describe('true to approve a change that alters who a live ad group reaches'), dryRun: z.boolean().optional().describe('only check it with Google'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/audiences/targeting', a); return ok(d.note || 'Done.', d); }));
@@ -15561,11 +15580,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload a video straight into Google Ads',
     description: 'Upload a Hermoso video (render id, Library id, attachment://N or Hermoso link) straight into Google Ads — no YouTube channel needed: it goes UNLISTED to the Google-managed channel of the ad account (or to your own brand channel with channelId, where PUBLIC is allowed). Waits for YouTube to process it, then returns the video asset ready for create_google_ads_demand_gen_campaign or Performance Max. AI-generated renders are disclosed as such. action "status" finishes a slow one (uploadId), "list" shows uploads, "remove" deletes one (confirm:true). Free.',
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"), action: z.enum(['upload', 'status', 'list', 'remove']).optional().describe('default upload'),
+      customerId: z.string().optional().describe("omit for the brand's default account"), action: z.enum(['upload', 'status', 'list', 'remove']).optional().describe('default upload'),
       video: z.string().optional().describe('Hermoso render id, Library id, attachment://N or Hermoso video link'), title: z.string().optional().describe('required, ≤100 chars'), description: z.string().optional().describe('YouTube description for the uploaded video (optional)'),
       channelId: z.string().optional().describe('your own YouTube channel (UC…), else Google\'s'), privacy: z.enum(['UNLISTED', 'PUBLIC']).optional().describe("UNLISTED (default, the only option on Google's channel) or PUBLIC (own channel only, with channelId)"),
       aiGenerated: z.boolean().optional().describe('Google Ads generative-content disclosure. OMIT IT and Hermoso decides from provenance: a Hermoso render is declared, a video that came through upload_file (the user\u2019s own footage) is NOT. true/false overrides'), uploadId: z.string().optional().describe('upload id from the upload reply or action list; required for status and remove'), waitSeconds: z.number().optional().describe('seconds to wait for YouTube to finish processing, max 240; default 90 on upload, 0 on status'),
-      confirm: z.boolean().optional().describe('true to remove the upload (action remove); every ad using the video stops showing it'), dryRun: z.boolean().optional().describe('true = build and return the request without uploading any bytes'), loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      confirm: z.boolean().optional().describe('true to remove the upload (action remove); every ad using the video stops showing it'), dryRun: z.boolean().optional().describe('true = build and return the request without uploading any bytes'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/video', a); return ok(d.note || 'Done.', d); }));
@@ -15573,7 +15592,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Google Demand Gen video campaign (YouTube Shorts, in-feed, in-stream)',
     description: 'Build a Google DEMAND GEN campaign — video ads on YouTube Shorts, in-feed and in-stream (plus Discover, Gmail, Display, Maps if you pick them) — as ONE atomic, PAUSED build: budget, campaign, ad group with channel controls, locations/languages, optional audiences, and a video ad. ad needs videoAssets (from upload_google_ads_video) or youtubeVideoIds (any YouTube video id, including one already on the user’s channel: list_youtube_videos finds it, nothing to upload), a square logo (logoImage or logoAssets), finalUrl, businessName ≤25, 1–5 headlines, longHeadlines, descriptions. Google sets a minimum daily budget (it names it if you go under). Read back; turn it on with set_google_ads_status(confirm:true) only after the user approves.',
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"), name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'), dailyBudgetUsd: z.number().optional().describe('daily budget in the ACCOUNT’s currency (historical name, not necessarily USD), 1 to 100000; required unless budgetResourceName is given'), budgetResourceName: z.string().optional().describe('existing campaign budget resource name to reuse instead of creating a new budget'),
+      customerId: z.string().optional().describe("omit for the brand's default account"), name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'), dailyBudgetUsd: z.number().optional().describe('daily budget in the ACCOUNT’s currency (historical name, not necessarily USD), 1 to 100000; required unless budgetResourceName is given'), budgetResourceName: z.string().optional().describe('existing campaign budget resource name to reuse instead of creating a new budget'),
       bidding: z.object({ strategy: z.enum(['MAXIMIZE_CONVERSIONS', 'TARGET_CPA', 'MAXIMIZE_CONVERSION_VALUE', 'TARGET_ROAS', 'MAXIMIZE_CLICKS']).describe('bidding strategy; defaults to MAXIMIZE_CONVERSIONS when omitted'), targetCpaUsd: z.number().optional().describe('target cost per conversion in the ACCOUNT’s currency, for TARGET_CPA'), targetRoas: z.number().optional().describe('target return as a ratio, e.g. 4 = $4 of revenue per $1 spent, for TARGET_ROAS'), maxCpcUsd: z.number().optional().describe('maximum cost per click in the ACCOUNT’s currency') }).optional().describe('bidding object {strategy, targetCpaUsd, targetRoas, maxCpcUsd}; strategy defaults to MAXIMIZE_CONVERSIONS'),
       channels: z.array(z.enum(['youtubeShorts', 'youtubeInFeed', 'youtubeInStream', 'discover', 'gmail', 'display', 'maps'])).optional().describe('omit for all of Google\'s channels'),
       locations: z.array(z.string()).optional().describe('place names to target, resolved by Google, e.g. United States'), excludedLocations: z.array(z.string()).optional().describe('place names to exclude, resolved by Google'), languages: z.array(z.string()).optional().describe('ISO language codes to target, e.g. ["en"]'), countryCode: z.string().optional().describe('2-letter country code that disambiguates a place name, e.g. CA for Toronto'),
@@ -15585,7 +15604,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       }).describe('video ad: {videoAssets or youtubeVideoIds, logo, finalUrl, businessName, headlines, longHeadlines, descriptions, assetAutomation}'),
       finalUrlSuffix: z.string().optional().describe("UTM suffix appended to clicks; omit for Hermoso's default, empty string for none"), trackingUrlTemplate: z.string().optional().describe('click-tracking redirect template, e.g. {lpurl}?src=x; only if you use a tracker'), urlCustomParameters: z.record(z.string(), z.string()).optional().describe('up to 8 custom URL parameters, used in URLs as {_key}'),
       startDate: z.string().optional().describe('campaign start date, YYYY-MM-DD'), endDate: z.string().optional().describe('campaign end date, YYYY-MM-DD'), containsEuPoliticalAds: z.boolean().optional().describe('true only for genuine EU political advertising'),
-      dryRun: z.boolean().optional().describe('true = validate with Google and create nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      dryRun: z.boolean().optional().describe('true = validate with Google and create nothing'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/demand-gen', a); return ok(d.note || 'Done.', d); }));
@@ -15593,37 +15612,153 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Read or change what Google may make from the creative (text on videos, video cuts, written text)',
     description: 'What Google Ads is allowed to generate from the user’s own creative: text laid over videos (OVERLAY_TEXT_ON_VIDEOS), vertical and shorter video cuts, generated videos and animated images, image crops and enhancements, written headlines and landing-page text. Pass campaignId for campaign-level automation (Performance Max, Search), or adGroupId + adId for one ad: a Demand Gen video ad keeps OVERLAY_TEXT_ON_VIDEOS, GENERATE_VERTICAL_YOUTUBE_VIDEOS and GENERATE_SHORTER_YOUTUBE_VIDEOS there, and Google turns them ON by default. With no settings it READS what is set. settings is {TYPE: true|false}; a type you do not name keeps its current value, and one that was never set follows Google’s default. Turning a type OFF needs nothing more; turning one ON for something live needs confirm:true, because Google then serves versions it generated. The reply is what Google stored, read back. Free.',
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       campaignId: z.string().optional().describe('campaign id, for campaign-level automation; or pass adGroupId + adId for one ad'),
       adGroupId: z.string().optional().describe('ad group id of the ad (with adId)'), adId: z.string().optional().describe('ad id (google_ads_report FROM ad_group_ad lists ad_group.id and ad_group_ad.ad.id)'),
       settings: z.record(z.string(), z.boolean()).optional().describe('{TYPE: true to opt in, false to opt out}. Types: TEXT_ASSET_AUTOMATION, GENERATE_VERTICAL_YOUTUBE_VIDEOS, GENERATE_SHORTER_YOUTUBE_VIDEOS, GENERATE_LANDING_PAGE_PREVIEW, GENERATE_LANDING_PAGE_TEXT, GENERATE_ENHANCED_YOUTUBE_VIDEOS, GENERATE_IMAGE_ENHANCEMENT, GENERATE_IMAGE_EXTRACTION, GENERATE_DESIGN_VERSIONS_FOR_IMAGES, FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION, GENERATE_VIDEOS_FROM_OTHER_ASSETS, GENERATE_ANIMATED_IMAGES_FROM_OTHER_ASSETS, AUTOMATED_VIDEO_CRAWL, OVERLAY_TEXT_ON_VIDEOS. Omit to read.'),
       videoCrawlSources: z.array(z.object({ url: z.string().describe('full http(s) URL Google may look for videos at'), platform: z.enum(['LANDING_PAGE', 'SOCIAL', 'YOUTUBE']).describe('what kind of source the URL is'), enabled: z.boolean().optional().describe('default true') })).optional().describe('only with settings.AUTOMATED_VIDEO_CRAWL: where Google may find videos'),
-      confirm: z.boolean().optional().describe('true to turn an automation ON for a campaign or ad that is live'), dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      confirm: z.boolean().optional().describe('true to turn an automation ON for a campaign or ad that is live'), dryRun: z.boolean().optional().describe('only check it with Google'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/asset-automation', a); return ok(d.note || 'Done.', d); }));
   server.registerTool('manage_google_ads_seasonality', {
     title: 'Google Ads seasonality adjustments (tell Smart Bidding about a sale or launch)',
-    description: 'Seasonality adjustments tell Google’s Smart Bidding that conversion rate will move for a short event (a sale, a launch, a holiday weekend), so it bids for the event instead of learning it late. action "list" shows them; "create" needs name, start and end ("YYYY-MM-DD HH:mm:ss", the end is exclusive, at most 14 days apart, and Google expects a future event), conversionRateModifier (0.1 to 10: 1.5 means 50% more conversions per click than usual, 0.8 means 20% fewer) and what it covers: campaignIds (up to 2,000 campaigns) OR channels (SEARCH, DISPLAY, SHOPPING, DEMAND_GEN), never both; optional devices. "update" changes the named fields of one (id); "remove" deletes one (id). It moves real bids on every campaign it covers, so create, update and remove need confirm:true after the user agrees; dryRun:true has Google validate it and changes nothing. Google’s API cannot create an account-wide adjustment and does not allow them on manager accounts. The reply is read back from Google. Free.',
+    description: 'Tell Google’s Smart Bidding that conversion rate will move for a short event (a sale, a launch, a holiday weekend), so it bids for it instead of learning it late. action "list" shows them; "create" needs name, start and end (at most 14 days, in the future), conversionRateModifier (1.5 = 50% more conversions per click than usual, 0.8 = 20% fewer) and what it covers: campaignIds OR channels, never both; devices optional. "update" changes the fields you pass; "remove" takes one off. Writes move real bids, so they need confirm:true after the user agrees; dryRun:true only checks with Google. Not on manager accounts. For a tracking outage: manage_google_ads_data_exclusions. Read back from Google. Free.',
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"), action: z.enum(['list', 'create', 'update', 'remove']).optional().describe('default list'),
+      customerId: z.string().optional().describe("omit for the brand's default account"), action: z.enum(['list', 'create', 'update', 'remove']).optional().describe('default list'),
       id: z.string().optional().describe('seasonality adjustment id (update, remove), from action list'), name: z.string().optional().describe('name, up to 255 characters (create)'), description: z.string().optional().describe('optional note, up to 2,048 characters'),
       start: z.string().optional().describe('when the event begins, "YYYY-MM-DD HH:mm:ss" (inclusive)'), end: z.string().optional().describe('when it stops, "YYYY-MM-DD HH:mm:ss" (exclusive); at most 14 days after start'),
       conversionRateModifier: z.number().optional().describe('expected conversion rate change, 0.1 to 10 (1.5 = +50%, 0.8 = -20%)'),
       campaignIds: z.array(z.string()).optional().describe('campaign ids it covers (up to 2,000); not together with channels'), channels: z.array(z.enum(['SEARCH', 'DISPLAY', 'SHOPPING', 'DEMAND_GEN'])).optional().describe('every campaign of these channel types; not together with campaignIds'),
       devices: z.array(z.enum(['MOBILE', 'TABLET', 'DESKTOP', 'CONNECTED_TV', 'OTHER'])).optional().describe('limit it to these devices; omit for all'), includeRemoved: z.boolean().optional().describe('action list: also show removed ones'),
-      confirm: z.boolean().optional().describe('true after the user agreed to the dates, modifier and coverage (create, update, remove)'), dryRun: z.boolean().optional().describe('true = validate with Google and change nothing'), loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      confirm: z.boolean().optional().describe('true after the user agreed to the dates, modifier and coverage (create, update, remove)'), dryRun: z.boolean().optional().describe('only check it with Google'), loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/seasonality', a); return ok(d.note || 'Done.', d); }));
+  server.registerTool('manage_google_ads_app_campaigns', {
+    title: "Google Ads app campaigns (installs, engagement, pre-registration)",
+    description: "Advertise a mobile app on Google Search, Play, YouTube and other apps. action list (default; campaignId shows its ad groups and ads) | create | add_ad_group | update | update_ad | report. create needs name, appId, dailyBudget and adGroups, each with its ad; it is made PAUSED, set_google_ads_status starts it. kind INSTALLS (default), ENGAGEMENT (people who have the app: each ad group needs userListId and a deepLink) or PRE_REGISTRATION (Google Play, before launch). goal picks the bidding: without a target Google gets the most it can for the budget (INSTALLS kind only, not INSTALLS_LIKELY_TO_ACT); in-app goals need conversionActionIds. update: name, goal, target, conversions, dates; a goal without a target drops the target. Changes to a running campaign need confirm:true after the user agrees; dryRun:true only checks with Google. Budget and locations later: set_google_ads_budget, set_google_ads_targeting. Free.",
+    inputSchema: {
+      action: z.enum(['list', 'create', 'add_ad_group', 'update', 'update_ad', 'report']).optional(),
+      campaignId: z.string().optional().describe("for one campaign"),
+      adId: z.string().optional().describe("update_ad"),
+      name: z.string().optional(),
+      kind: z.enum(['INSTALLS', 'ENGAGEMENT', 'PRE_REGISTRATION']).optional(),
+      appId: z.string().optional().describe("com.example.app, or the App Store number"),
+      appStore: z.enum(['google', 'apple']).optional(),
+      goal: z.enum(['INSTALLS', 'INSTALLS_LIKELY_TO_ACT', 'IN_APP_ACTIONS', 'IN_APP_VALUE', 'PRE_REGISTRATIONS']).optional(),
+      targetCpa: z.number().optional().describe("account currency, per install, action or pre-registration"),
+      targetRoas: z.number().optional().describe("IN_APP_VALUE; 3 = 300%"),
+      dailyBudget: z.number().optional().describe("account currency"),
+      conversionActionIds: z.array(z.string()).optional().describe("from list_google_ads_conversion_actions"),
+      adGroups: z.array(z.object({ name: z.string().optional(), ad: z.object({ headlines: z.array(z.string()).optional().describe("2 to 5"), descriptions: z.array(z.string()).optional().describe("1 to 5"), images: z.array(z.string()).optional().describe("up to 20: Library or attached images, or asset ids"), videos: z.array(z.string()).optional().describe("up to 20: YouTube links or ids, or asset ids"), playables: z.array(z.string()).optional().describe("installs: playable asset ids"), mandatoryText: z.string().optional().describe("installs"), deepLink: z.string().optional().describe("where in the app it opens, e.g. myapp://offers") }).optional(), audienceId: z.string().optional().describe("installs: a signal"), userListId: z.string().optional().describe("engagement: who has the app"), targetCpa: z.number().optional().describe("engagement"), targetRoas: z.number().optional().describe("engagement") })).optional(),
+      ad: z.object({}).passthrough().optional().describe("update_ad: same fields as adGroups.ad; each list replaces the old one"),
+      viewThrough: z.boolean().optional().describe("Android installs: also bid on view-through conversions"),
+      locations: z.array(z.string()).optional(),
+      excludedLocations: z.array(z.string()).optional(),
+      geoTargetIds: z.array(z.string()).optional(),
+      excludedGeoTargetIds: z.array(z.string()).optional(),
+      languages: z.array(z.string()).optional(),
+      countryCode: z.string().optional(),
+      excludeUserListIds: z.array(z.string()).optional().describe("installs"),
+      negativeKeywordListIds: z.array(z.string()).optional(),
+      containsEuPoliticalAds: z.boolean().optional(),
+      startDate: z.string().optional().describe("YYYY-MM-DD"),
+      endDate: z.string().optional().describe("YYYY-MM-DD"),
+      report: z.enum(['performance', 'conversions', 'assets', 'combinations', 'skadnetwork']).optional(),
+      since: z.string().optional().describe("report"),
+      until: z.string().optional().describe("report"),
+      includeRemoved: z.boolean().optional(),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
+      confirm: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, wrap(async (a) => { const d = await apiPost('/api/google-ads/app-campaigns', a); return ok(d.note || 'Done.', d); }));
+  server.registerTool('manage_google_ads_experiments', {
+    title: "Google Ads experiments (test a change against the original campaign)",
+    description: "Test a change on a Google Ads campaign against how it runs today, then read which one won. action list (default) shows experiments and arms. create: name, type, arms [{name, control, trafficSplit, campaignIds}], one control, splits totalling 100. DRAFT types run nothing until schedule and need suffix: SEARCH_CUSTOM, DISPLAY_CUSTOM, HOTEL_CUSTOM, YOUTUBE_CUSTOM, PMAX_REPLACEMENT_SHOPPING, *_AUTOMATED_BIDDING_STRATEGY. Leave campaignIds off the treatment: Google makes a draft copy, you change it with the usual tools by its campaign id (at least one change), then schedule. Types that START AT ONCE need confirm:true: ADOPT_BROAD_MATCH_KEYWORDS (same campaign on both arms, 50/50), PMAX_TEXT_CUSTOMIZATION_FINAL_URL_EXPANSION (campaign on the treatment only, both dates), OPTIMIZE_ASSETS (same assetGroupId on both, assets on the treatment), COMPARE_CAMPAIGNS (up to 5 arms; Google must have let the account in). results: treatment against control with margin and p-value. update: text, dates, goals. update_arm: arms [{armId, trafficSplit, name}]. add_arms: a SETUP experiment without arms. errors: what Google could not schedule or promote. schedule, end (back to the original), promote (write the change into the original), graduate (keep the treatment as its own campaign: campaignId + budgetId) and remove need confirm:true. dryRun:true only checks with Google. Free.",
+    inputSchema: {
+      customerId: z.string().optional().describe("omit for the brand's default account"),
+      action: z.enum(['list', 'results', 'create', 'add_arms', 'update', 'update_arm', 'schedule', 'errors', 'end', 'promote', 'graduate', 'remove']).optional(),
+      experimentId: z.string().optional(),
+      type: z.enum(['SEARCH_CUSTOM', 'DISPLAY_CUSTOM', 'HOTEL_CUSTOM', 'YOUTUBE_CUSTOM', 'PMAX_REPLACEMENT_SHOPPING', 'SEARCH_AUTOMATED_BIDDING_STRATEGY', 'DISPLAY_AUTOMATED_BIDDING_STRATEGY', 'SHOPPING_AUTOMATED_BIDDING_STRATEGY', 'ADOPT_BROAD_MATCH_KEYWORDS', 'PMAX_TEXT_CUSTOMIZATION_FINAL_URL_EXPANSION', 'OPTIMIZE_ASSETS', 'COMPARE_CAMPAIGNS']).optional(),
+      name: z.string().optional().describe("unique on the account"),
+      description: z.string().optional(),
+      suffix: z.string().optional().describe("names the treatment campaign (draft types)"),
+      startDate: z.string().optional().describe("YYYY-MM-DD, account time zone; default now"),
+      endDate: z.string().optional().describe("YYYY-MM-DD"),
+      syncEnabled: z.boolean().optional().describe("draft types: copy later changes of the original"),
+      goals: z.array(z.object({ metric: z.enum(['CLICKS', 'IMPRESSIONS', 'COST', 'CONVERSIONS_PER_INTERACTION_RATE', 'COST_PER_CONVERSION', 'CONVERSIONS_VALUE_PER_COST', 'AVERAGE_CPC', 'CTR', 'INCREMENTAL_CONVERSIONS', 'COMPLETED_VIDEO_VIEWS', 'CUSTOM_ALGORITHMS', 'CONVERSIONS', 'CONVERSION_VALUE']), direction: z.enum(['NO_CHANGE', 'INCREASE', 'DECREASE', 'NO_CHANGE_OR_INCREASE', 'NO_CHANGE_OR_DECREASE']) })).optional(),
+      arms: z.array(z.object({ armId: z.string().optional().describe("update_arm"), name: z.string().optional(), control: z.boolean().optional(), trafficSplit: z.number().optional().describe("whole percent"), campaignIds: z.array(z.string()).optional(), assetGroupId: z.string().optional().describe("OPTIMIZE_ASSETS"), assets: z.array(z.object({ assetId: z.string(), fieldType: z.string() })).optional().describe("OPTIMIZE_ASSETS"), adVariations: z.array(z.object({ adGroupId: z.string().optional(), adId: z.string().optional(), changes: z.array(z.object({ assetId: z.string().optional(), fieldType: z.string().optional(), operation: z.enum(['ADD', 'REMOVE']).optional() })).optional() })).optional().describe("asset changes to an ad"), performanceMax: z.object({ biddingStrategy: z.enum(['MAXIMIZE_CONVERSIONS', 'MAXIMIZE_CONVERSION_VALUE', 'TARGET_CPA', 'TARGET_ROAS']).optional(), dailyBudget: z.number().optional(), targetRoas: z.number().optional(), targetCpa: z.number().optional() }).optional().describe("PMAX_REPLACEMENT_SHOPPING treatment, account currency") })).optional(),
+      videoSubtype: z.enum(['DEMAND_GEN_ASSET', 'ASSET', 'ASSET_UPLIFT']).optional().describe("YOUTUBE_CUSTOM"),
+      assetSubtype: z.enum(['ADD_ASSETS_TO_ASSETLESS_RETAIL', 'ADD_VIDEO_ASSETS_TO_VIDEOLESS', 'COMPARE_ASSETS']).optional().describe("OPTIMIZE_ASSETS"),
+      since: z.string().optional().describe("results"),
+      until: z.string().optional().describe("results"),
+      campaignId: z.string().optional().describe("graduate"),
+      budgetId: z.string().optional().describe("graduate"),
+      includeRemoved: z.boolean().optional(),
+      confirm: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, wrap(async (a) => { const d = await apiPost('/api/google-ads/experiments', a); return ok(d.note || 'Done.', d); }));
+  server.registerTool('manage_google_ads_value_rules', {
+    title: "Google Ads conversion value rules (some customers are worth more)",
+    description: "Tell Google a conversion is worth more or less by place, device, audience or trip, so value bidding follows it. action list (default) shows rule sets. create: appliesTo account or campaign, and rules [{operation, value, locations, devices, audiences, itinerary}]; MULTIPLY 1.3 = worth 30% more. At most two kinds of condition per rule and per set; a rule without conditions covers what the others leave over. New rules are PAUSED unless status is ENABLED; the first match wins, and a campaign's own set replaces the account's. add_rules, update_rule, update_set (new order, one more dimension, campaignId), pause / enable, remove (setId or ruleIds), report (since, until): value before and after the rules. Switching on, changing live rules and removing need confirm:true; dryRun:true only checks with Google. Ids: find_google_ads_locations, manage_google_ads_audience search. Travel conditions need access from Google. Free.",
+    inputSchema: {
+      customerId: z.string().optional().describe("omit for the brand's default account"),
+      action: z.enum(['list', 'create', 'add_rules', 'update_rule', 'update_set', 'pause', 'enable', 'remove', 'report']).optional(),
+      appliesTo: z.enum(['account', 'campaign']).optional(),
+      campaignId: z.string().optional(),
+      rules: z.array(z.object({ operation: z.enum(['ADD', 'MULTIPLY', 'SET']), value: z.number().describe("MULTIPLY 0.5 to 10; else above 0"), locations: z.object({ include: z.array(z.string()).optional(), exclude: z.array(z.string()).optional(), match: z.enum(['ANY', 'LOCATION_OF_PRESENCE']).optional().describe("ANY = in or interested in (default)"), excludeMatch: z.enum(['ANY', 'LOCATION_OF_PRESENCE']).optional() }).optional(), devices: z.array(z.enum(['MOBILE', 'DESKTOP', 'TABLET'])).optional(), audiences: z.object({ userLists: z.array(z.string()).optional(), interests: z.array(z.string()).optional() }).optional(), itinerary: z.object({ minDaysAhead: z.number().optional(), maxDaysAhead: z.number().optional(), minNights: z.number().optional(), maxNights: z.number().optional(), startDays: z.array(z.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'])).optional() }).optional() })).optional(),
+      rule: z.object({}).passthrough().optional().describe("update_rule: only what changes, same fields as one of rules (operation and value together)"),
+      dimensions: z.array(z.enum(['GEO_LOCATION', 'DEVICE', 'AUDIENCE', 'NO_CONDITION', 'ITINERARY'])).optional().describe("default from the rules; the first splits the report"),
+      storeConversions: z.enum(['STORE_VISIT', 'STORE_SALE']).optional().describe("limit the set to store conversions"),
+      status: z.enum(['PAUSED', 'ENABLED']).optional().describe("new rules; default PAUSED"),
+      setId: z.string().optional(),
+      ruleId: z.string().optional().describe("update_rule"),
+      ruleIds: z.array(z.string()).optional().describe("update_set: all, in the new order"),
+      since: z.string().optional().describe("report"),
+      until: z.string().optional().describe("report"),
+      byCampaign: z.boolean().optional().describe("report"),
+      confirm: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, wrap(async (a) => { const d = await apiPost('/api/google-ads/value-rules', a); return ok(d.note || 'Done.', d); }));
+  server.registerTool('manage_google_ads_data_exclusions', {
+    title: "Google Ads data exclusions (ignore a conversion tracking outage)",
+    description: "When conversion tracking was broken, have Google's Smart Bidding ignore the conversion data of that window. action list (default) | create | update | remove. create needs name, start, end (at most 14 days, start in the past) and campaignIds OR channels. Only for a real outage: often or for long hurts bidding. Writes need confirm:true after the user agrees; dryRun:true only checks with Google. Not on manager accounts. For a sale or launch: manage_google_ads_seasonality. Free.",
+    inputSchema: {
+      customerId: z.string().optional().describe("omit for the brand's default account"),
+      action: z.enum(['list', 'create', 'update', 'remove']).optional(),
+      id: z.string().optional().describe("update, remove"),
+      name: z.string().optional(),
+      description: z.string().optional(),
+      start: z.string().optional().describe("\"YYYY-MM-DD HH:mm:ss\", account time zone"),
+      end: z.string().optional().describe("exclusive"),
+      campaignIds: z.array(z.string()).optional(),
+      channels: z.array(z.enum(['SEARCH', 'DISPLAY', 'SHOPPING'])).optional(),
+      devices: z.array(z.enum(['MOBILE', 'TABLET', 'DESKTOP', 'CONNECTED_TV', 'OTHER'])).optional().describe("default all"),
+      includeRemoved: z.boolean().optional(),
+      confirm: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, wrap(async (a) => { const d = await apiPost('/api/google-ads/data-exclusions', a); return ok(d.note || 'Done.', d); }));
   server.registerTool('list_google_ads_lead_submissions', {
     title: 'Read Google Ads lead form submissions',
     description: 'The people who filled in a Google Ads lead form: each submission’s time, the answers (name, email, phone and any custom questions), the Google click id, and the campaign, ad group and lead form it came from, newest first. Filter by campaignId, adGroupId, assetId (the lead form asset) and since / until (YYYY-MM-DD); limit up to 1,000 (default 100). An empty answer means none that Google still holds for this account and filter, not proof that no form was ever submitted. These are the advertiser’s own leads and contain personal details: show them to the user who asked and do not copy them anywhere else unless asked. Read-only, free.',
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       campaignId: z.string().optional().describe('only submissions from this campaign'), adGroupId: z.string().optional().describe('only submissions from this ad group'), assetId: z.string().optional().describe('only submissions to this lead form asset'),
       since: z.string().optional().describe('YYYY-MM-DD, submissions on or after this day'), until: z.string().optional().describe('YYYY-MM-DD, submissions on or before this day'), limit: z.number().optional().describe('how many, 1 to 1,000 (default 100)'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), customerId: z.string().optional(), count: z.number().optional(), limit: z.number().optional(), truncated: z.boolean().optional(), leads: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -15639,7 +15774,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       managerLinkId: z.string().optional().describe("from action hierarchy (accept, decline, cancel, unlink)"),
       validateOnly: z.boolean().optional().describe("true = Google checks it, nothing changes"),
       confirm: z.boolean().optional().describe("true after the user agreed (accept, unlink)"),
-      loginCustomerId: z.string().optional().describe("manager (MCC) account id, when the account is managed through one"),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/manager-links', a); return ok(d.note || 'Done.', d); }));
@@ -15650,13 +15785,13 @@ function buildTools(rawServer, opts = {}, sink = null) {
       action: z.enum(["list", "invite", "revoke", "set_role", "remove", "pending_approvals", "withdraw_approval"]).optional().describe("list (default), invite, revoke, set_role, remove, pending_approvals or withdraw_approval"),
       multiPartyAuthReviewId: z.string().optional().describe("withdraw_approval: from pending_approvals or a held invite"),
       status: z.enum(["PENDING", "APPROVED", "REJECTED", "REVOKED", "EXPIRED"]).optional().describe("pending_approvals: PENDING (default), APPROVED, REJECTED, REVOKED or EXPIRED"),
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       emailAddress: z.string().optional().describe("who to invite"),
       accessRole: z.enum(["ADMIN", "STANDARD", "READ_ONLY", "EMAIL_ONLY"]).optional().describe("ADMIN, STANDARD, READ_ONLY or EMAIL_ONLY"),
       invitationId: z.string().optional().describe("from action list (revoke)"),
       userId: z.string().optional().describe("from action list (set_role, remove)"),
       confirm: z.boolean().optional().describe("true after the user agreed"),
-      loginCustomerId: z.string().optional().describe("manager (MCC) account id, when the account is managed through one"),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/user-access', a); return ok(d.note || 'Done.', d); }));
@@ -15697,14 +15832,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Billing on a Google Ads account. action get (default): the manager's monthly-invoicing payments accounts the account can be billed to, its billing setups and its account budgets, read live. action setup: bill the account to one of those payments accounts (paymentsAccountId) and propose an account budget (spendingLimit in the account currency, or none for no limit; budgetName, purchaseOrderNumber). Google's API cannot add a card: an account without monthly invoicing is billed in Google Ads itself. setup lets the account spend, so it needs confirm:true after the user agrees. Free.",
     inputSchema: {
       action: z.enum(["get", "setup"]).optional().describe("get (default) or setup"),
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       paymentsAccountId: z.string().optional().describe("16-digit payments account id from action get"),
       spendingLimit: z.number().optional().describe("account budget limit in the account currency; omit for no limit"),
       budgetName: z.string().optional().describe("name of the account budget"),
       purchaseOrderNumber: z.string().optional().describe("purchase order number on the invoice"),
       validateOnly: z.boolean().optional().describe("true = check the budget proposal only"),
       confirm: z.boolean().optional().describe("true after the user agreed (setup)"),
-      loginCustomerId: z.string().optional().describe("manager (MCC) account id, when the account is managed through one"),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/billing', a); return ok(d.note || 'Done.', d); }));
@@ -15720,7 +15855,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       accessRole: z.enum(["ADMIN", "STANDARD", "READ_ONLY", "EMAIL_ONLY"]).optional().describe("their role, default ADMIN"),
       dryRun: z.boolean().optional().describe("true = Google validates it, nothing is created"),
       confirm: z.boolean().optional().describe("true after the user agreed"),
-      loginCustomerId: z.string().optional().describe("manager (MCC) account id, when the account is managed through one"),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/client-account', a); return ok(d.note || 'Done.', d); }));
@@ -15728,7 +15863,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Read Google Local Services Ads leads",
     description: "The calls, messages and bookings a Google Local Services campaign produced, newest first: type, status, whether Google charged for it, the consumer's name and phone, category. Filter by fromDate / toDate (YYYY-MM-DD), leadType, leadStatus, chargedOnly. Pass leadId for that lead's conversation (calls with duration and recording link, messages with text). Read-only, free. These are the advertiser's own leads and contain personal details: show them to the user who asked.",
     inputSchema: {
-      customerId: z.string().optional().describe("Google Ads account id, 10 digits (dashes ok); omit for the brand's default account"),
+      customerId: z.string().optional().describe("omit for the brand's default account"),
       fromDate: z.string().optional().describe("YYYY-MM-DD"),
       toDate: z.string().optional().describe("YYYY-MM-DD"),
       leadType: z.enum(["PHONE_CALL", "MESSAGE", "BOOKING", "COUPON"]).optional().describe("PHONE_CALL, MESSAGE, BOOKING or COUPON"),
@@ -15736,7 +15871,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       chargedOnly: z.boolean().optional().describe("only leads Google charged for"),
       leadId: z.string().optional().describe("one lead's conversation"),
       limit: z.number().optional().describe("1 to 1,000, default 100"),
-      loginCustomerId: z.string().optional().describe("manager (MCC) account id, when the account is managed through one"),
+      loginCustomerId: z.string().optional().describe("manager id, if managed through one"),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/local-services-leads', a); return ok(d.note || 'Done.', d); }));
@@ -15783,7 +15918,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Reach and frequency buying on Meta. action list (default) / get (predictionId). predict: a QUOTE, nothing is bought: startDate, endDate (at most 8 weeks ahead, ending at midnight or after 06:00 account time) and exactly one of budgetAmount (Meta predicts reach) or reach (Meta predicts the budget), and frequencyCap (impressions per person; Meta refuses a quote without it); optional targeting (one country; placements default to Facebook only, set publisher_platforms for others), pageId, objective. reserve locks the quoted price and inventory and returns a NEW prediction id for the campaign; cancel releases a reservation. reserve and cancel need confirm:true after the user agrees. Free.",
     inputSchema: {
       action: z.enum(["list", "predict", "get", "reserve", "cancel"]).optional().describe("list (default), predict, get, reserve or cancel"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       predictionId: z.string().optional().describe("from predict or list"),
       budgetAmount: z.number().optional().describe("lifetime budget in the account currency"),
       reach: z.number().optional().describe("people to reach"),
@@ -15803,7 +15938,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Scheduled budget increases (high-demand periods) on a Meta campaign or ad set, for a sale or launch. action list (default) / create / delete, with exactly one of campaignId or adSetId (the one holding the budget). create: budgetValueType ABSOLUTE (budgetValue added to the daily budget, in the account currency) or MULTIPLIER (budgetValue = percent increase), timeStart and timeEnd on 15-minute boundaries, optional recurrenceType. A campaign cannot mix ABSOLUTE and MULTIPLIER. To change one, delete and create. create and delete need confirm:true after the user agrees. Read back. Free.",
     inputSchema: {
       action: z.enum(["list", "create", "delete"]).optional().describe("list (default), create or delete"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       campaignId: z.string().optional().describe("campaign with an Advantage+ campaign budget"),
       adSetId: z.string().optional().describe("ad set holding the budget"),
       scheduleId: z.string().optional().describe("from list (delete)"),
@@ -15821,7 +15956,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Value rules raise or lower Meta bids for audience segments worth more or less to the advertiser. action list (default) / get / create / replace / delete. rules: [{name, adjustSign INCREASE (1-1000%) or DECREASE (1-90%), adjustValue, criteria: [{criteriaType AGE, GENDER, OS_TYPE, DEVICE_PLATFORM, LOCATION, PLACEMENT, OMNI_CHANNEL or AUDIENCE_LABEL, criteriaValues, criteriaValueTypes (LOCATION only: LOCATION_COUNTRY / REGION / CITY / COMSCORE_MARKET)}]}]; rule order matters, the first match adjusts. Up to 6 sets, 10 rules, 4 criteria. replace sends the WHOLE set (get first; keep ids to keep rules); dropping rules and delete need confirm:true. Attach with update_meta_object on an ad set (value_rule_set_id, value_rules_applied:true). Free.",
     inputSchema: {
       action: z.enum(["list", "get", "create", "replace", "delete"]).optional().describe("list (default), get, create, replace or delete"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       valueRuleSetId: z.string().optional().describe("from list"),
       name: z.string().optional().describe("rule set name"),
       rules: z.array(z.record(z.any())).optional().describe("the rules, in order"),
@@ -15833,7 +15968,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Read a Meta ad account's A/B tests and lift studies",
     description: "The A/B tests and lift studies on a Meta ad account: name, type, timing and the test cells with their split and campaigns or ad sets. Read results per cell with meta_insights. fields overrides the Graph projection. Read-only, free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       fields: z.string().optional().describe("Graph fields override"),
       limit: z.number().optional().describe("rows per page, up to 100"),
       after: z.string().optional().describe("paging cursor"),
@@ -15844,7 +15979,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Create a Meta creative test (2-5 creatives)",
     description: "Test 2 to 5 creatives against each other on Meta (Meta's Creative Testing): each creative gets its own ad, the audience is split evenly between them, the test runs on its OWN budget from startTime to endTime, and Meta names the high performers. Pass creativeIds + adSetId (one new ad per creative is made in that ad set, born PAUSED so nothing spends) or adIds (existing ads on the account; if any already run, confirm:true after the user agrees, because the test budget starts spending at startTime). Exactly one of dailyBudget (ad account currency) or lifetimeBudgetPercentage (share of the ad set's lifetime budget). The ad account must belong to a Meta business portfolio. Meta cannot delete a test once it accepts it. validateOnly:true creates nothing: with creativeIds Meta checks the ads; the test itself has no check mode at Meta, so Hermoso checks its rules. Switch the ads on with set_meta_creative_test_status ACTIVE; read the outcome with get_meta_creative_test. Read back from Meta. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       name: z.string().describe("what to call the test"),
       description: z.string().optional().describe("optional note on the test"),
       adSetId: z.string().optional().describe("the ad set the new test ads are made in (with creativeIds)"),
@@ -15884,7 +16019,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "A Meta ad account's own settings. action get (default): name, status, currency, SPEND CAP and amount spent against it, default EU DSA beneficiary and payor, and Meta's suggested names for them. update: name; spendCap (account currency, e.g. 500; null removes the cap); resetAmountSpent:true (amount spent back to 0); dsaBeneficiary + dsaPayor (defaults every EU-targeted ad set inherits; send both, two empty strings clear). Raising or removing the cap and resetting spent let the account spend more, so they need confirm:true (check in with the user first unless they’ve told you to act on your own). At the cap Meta pauses every campaign. BRAND SAFETY: block_lists (blockListId shows its sites and apps), create_block_list (name, urls), add_block_urls, apply_block_list / remove_block_list (blockListId + adSetId; a live ad set needs confirm:true), delete_block_list (confirm:true). Read back from Meta. Free.",
     inputSchema: {
       action: z.enum(["get", "update", "block_lists", "create_block_list", "add_block_urls", "apply_block_list", "remove_block_list", "delete_block_list"]).optional().describe("get (default)"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       name: z.string().optional().describe("account or block list name"),
       blockListId: z.string().optional(),
       urls: z.array(z.string()).optional().describe("sites (example.com) and app-store links to block"),
@@ -15901,7 +16036,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Who changed what on a Meta ad account",
     description: "The change log of a Meta ad account, newest first: who created, edited, paused or re-budgeted which campaign, ad set or ad, when, from which app, with the value before and after. Use it for \"what changed before performance dropped\". since / until (YYYY-MM-DD or ISO) narrow the window; objectId keeps one campaign, ad set or ad (Meta has no per-object filter here, so it filters each page; pass after to go further back). Read-only, free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       since: z.string().optional().describe("start (YYYY-MM-DD, ISO or unix)"),
       until: z.string().optional().describe("end (YYYY-MM-DD, ISO or unix)"),
       objectId: z.string().optional().describe("only this campaign, ad set or ad"),
@@ -15914,7 +16049,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Apps a Meta ad account can promote",
     description: "The mobile apps a Meta ad account may promote in app-install ads, with their platforms and store links. Pass applicationId to also read Meta's iOS 14 campaign limits for that app on this account (how many iOS 14+ campaigns it may run); that read does not prove the app is set up for iOS promotion. Read-only, free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       applicationId: z.string().optional().describe("one app id: also read its iOS 14 campaign limits"),
       businessId: z.string().optional().describe("limit to apps of this business"),
     },
@@ -15925,7 +16060,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "action accounts (default): the Instagram accounts a Meta ad account can run ads as (connected to the ad account, its Instagram accounts, and the Instagram account or Page-backed account of each Page it promotes), each with the id create_meta_ad takes as instagramUserId. action posts (igUserId): that account's posts, newest first, each id usable as create_meta_ad boostPostId with boostTarget \"instagram\" (whether Meta says it can be boosted is shown when Meta reports it); no separate Instagram connection is needed. A source that could not be read is named, never counted as none. Read-only, free.",
     inputSchema: {
       action: z.enum(["accounts", "posts"]).optional().describe("accounts (default) or posts"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       igUserId: z.string().optional().describe("posts: the Instagram account id from action accounts"),
       limit: z.number().optional().describe("posts per page, up to 50"),
       after: z.string().optional().describe("paging cursor"),
@@ -15938,7 +16073,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       resource: z.enum(["creatives", "images", "videos", "labels"]).optional().describe("creatives (default), images, videos or labels"),
       action: z.enum(["list", "get", "status", "create", "rename", "delete"]).optional().describe("list (default), get, status (videos), create or rename (creatives), or delete"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       creativeId: z.string().optional().describe("creatives: the creative"),
       imageHash: z.string().optional().describe("images: the image hash"),
       videoId: z.string().optional().describe("videos: the video id"),
@@ -15960,7 +16095,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Direct image and video links of a Meta ad",
     description: "Fresh, direct download links for every image and video a live Meta ad uses (single image, video, carousel cards, dynamic creative assets), plus the media of the Instagram post when the ad boosts one. Links are short-lived: ask again for new ones. Use it to download, review or reuse an ad's real creative. Read-only, free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       adId: z.string().describe("the ad (list_meta_ads level ad)"),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -15970,7 +16105,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Meta insights for long date ranges or big accounts, where meta_insights would be too slow: Meta builds the report in the background. action start: objectId (a campaign, ad set or ad; omit for the whole account), level, fields, breakdowns, actionBreakdowns, datePreset or since + until (YYYY-MM-DD), timeIncrement (1 = daily, \"monthly\"), filtering; returns reportRunId. action get (reportRunId): progress while it runs, then the rows (pass after for more pages). An unfinished or failed report says so and is never shown as an empty one. Spends nothing, free.",
     inputSchema: {
       action: z.enum(["start", "get"]).optional().describe("start (default) or get"),
-      adAccountId: z.string().describe("Meta ad account id (act_123 or the bare number); it must be one this brand has shared"),
+      adAccountId: z.string().describe("Meta ad account id; one this brand has shared"),
       objectId: z.string().optional().describe("start: campaign, ad set or ad id; omit for the account"),
       level: z.enum(["account", "campaign", "adset", "ad"]).optional().describe("start: account, campaign, adset or ad"),
       fields: z.array(z.string()).optional().describe("start: insights fields (default spend, impressions, reach, clicks, cpc, cpm, ctr, actions)"),
@@ -16246,7 +16381,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Read one automation",
     description: "One automation in full, by its id from list_automations: its settings exactly as the engine that runs it holds them (read back from Meta or TikTok for their rules), whether it is on, and for a boost automation its spend ceiling per run and per month. Read-only, free.",
     inputSchema: {
-      id: z.string().describe("the automation id from list_automations (meta_rule:…, google_rule:…, tiktok_rule:…, boost:…, alerts:…, dm:…, refill)"),
+      id: z.string().describe("the automation id from list_automations (meta_rule:…, dm:…, refill)"),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/automations/' + encodeURIComponent(a.id)); return ok(d.note || 'Done.', d); }));
@@ -16254,7 +16389,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Switch an automation on or off",
     description: "Switch one automation on (status active) or off (paused), by its id from list_automations. OFF is never gated. ON goes through that engine's own gate: an ad rule that can raise spend needs confirm:true AND confirmScope (the scope token the refusal names) after the user agrees; a boost automation needs confirm:true (check in with the user first unless they’ve told you to act on your own, showing its spend ceiling). Call once without confirm to get exactly what to show the user. The result is read back from the engine. Free.",
     inputSchema: {
-      id: z.string().describe("the automation id from list_automations (meta_rule:…, google_rule:…, tiktok_rule:…, boost:…, alerts:…, dm:…, refill)"),
+      id: z.string().describe("the automation id from list_automations (meta_rule:…, dm:…, refill)"),
       status: z.enum(["active", "paused"]).describe("active = on, paused = off"),
       confirm: z.boolean().optional().describe("true only after the user agreed to switching it on"),
       confirmScope: z.string().optional().describe("for an ad rule that can raise spend: the scope token the first refusal names"),
@@ -16265,7 +16400,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Edit an automation",
     description: "Change an automation's settings, by its id from list_automations. changes are the fields to change, exactly as that engine takes them: a Meta rule's create_meta_ad_rule fields, a Google rule's create_google_ads_rule fields, a TikTok rule's create_tiktok_ads_rule fields, a boost automation's create_boost_automation fields, an alert channel's events, a comment-to-DM automation's save_dm_automation fields, the refill's set_post_refill fields. get_automation shows the current values. A boost automation whose spend could rise is switched off by the edit until it is switched on again. Read back. Free.",
     inputSchema: {
-      id: z.string().describe("the automation id from list_automations (meta_rule:…, google_rule:…, tiktok_rule:…, boost:…, alerts:…, dm:…, refill)"),
+      id: z.string().describe("the automation id from list_automations (meta_rule:…, dm:…, refill)"),
       changes: z.record(z.any()).describe("the fields to change, as that engine takes them"),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -16274,7 +16409,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Delete an automation",
     description: "Delete one automation, by its id from list_automations. It cannot be undone: call it only after the user agreed, with confirm:true. Ad rules are deleted on the platform and read back; a boost automation stops making boosts (boosts it already started keep running). An alert channel is disconnected with disconnect_connector instead; the refill is switched off, not deleted. Free.",
     inputSchema: {
-      id: z.string().describe("the automation id from list_automations (meta_rule:…, google_rule:…, tiktok_rule:…, boost:…, alerts:…, dm:…, refill)"),
+      id: z.string().describe("the automation id from list_automations (meta_rule:…, dm:…, refill)"),
       confirm: z.boolean().optional().describe("true after the user agreed"),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -16283,7 +16418,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Read an automation's runs",
     description: "What an automation did, newest first, by its id from list_automations: an ad rule's runs as the platform (or Hermoso, for Google Ads) recorded them with what changed, a boost automation's checks with the posts it boosted, an alert channel's deliveries, a comment-to-DM automation's replies. actedOnly:true keeps only the runs that changed something. Read-only, free.",
     inputSchema: {
-      id: z.string().describe("the automation id from list_automations (meta_rule:…, google_rule:…, tiktok_rule:…, boost:…, alerts:…, dm:…, refill)"),
+      id: z.string().describe("the automation id from list_automations (meta_rule:…, dm:…, refill)"),
       limit: z.number().optional().describe("1 to 100, default 20"),
       actedOnly: z.boolean().optional().describe("only runs that acted"),
     },
@@ -16293,7 +16428,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Test an automation on a sample",
     description: "Ask an automation what it WOULD do, without it doing anything: an alert channel judged on an event name (event: {name: 'post.failed'}), a comment-to-DM automation on a sample comment (event: {text, platformPostId}), a Google Ads rule as a dry run on the account as it is now, a boost automation on the brand's recent measured posts (subjectId narrows to one post). Answers wouldRun, what matched and the steps it would take. sample:true returns a body to start from. Nothing is sent, written or spent. Free.",
     inputSchema: {
-      id: z.string().describe("the automation id from list_automations (meta_rule:…, google_rule:…, tiktok_rule:…, boost:…, alerts:…, dm:…, refill)"),
+      id: z.string().describe("the automation id from list_automations (meta_rule:…, dm:…, refill)"),
       event: z.record(z.any()).optional().describe("the sample event, shaped by the automation kind"),
       subjectId: z.string().optional().describe("one post (boost) or object (ad rule)"),
       sample: z.boolean().optional().describe("true = just return a sample body"),
@@ -16361,8 +16496,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Google Ads Performance Max campaign',
     description: 'Build a PERFORMANCE MAX campaign — Google’s cross-surface campaign type (Search, YouTube, Display, Discover, Gmail, Maps). ALWAYS created PAUSED; it spends NOTHING until you enable it with set_google_ads_status(confirm:true). PMax has NO manual bidding and NO keywords: it bids only on conversions, so the account MUST already have a conversion action — check with list_google_ads_conversion_actions, because this REFUSES rather than build a campaign that cannot optimise. Creative lives in an ASSET GROUP, and Google’s minimums are enforced before anything is sent: 3–15 headlines (≤30 chars), 1–5 longHeadlines (≤90), 2–5 descriptions (≤90), one businessName (≤25), at least one LOGO (1:1), one MARKETING_IMAGE (1.91:1) and one SQUARE_MARKETING_IMAGE (1:1) — upload the images with upload_google_ads_asset first and pass their asset resource names. A YouTube video is optional (Google generates one from the asset group if you omit it). Brand guidelines: since Google Ads API v21 they are ON by default for new PMax campaigns, which means the businessName and LOGO assets are linked to the CAMPAIGN (CampaignAsset), not to the asset group — Hermoso does that for you. Leave brandGuidelinesEnabled alone unless the user wants the older asset-group layout, and pass false for that. Budget, campaign, location/language targeting, the asset group and every asset link go up in ONE ATOMIC operation — if any part is rejected, nothing at all is created — and the whole tree is READ BACK from Google before you are told it exists. Print the returned note verbatim; if it says the campaign cannot serve, say that instead of calling it finished. RETAIL/SHOPPING: pass merchantCenterId (from list_merchant_accounts) to make it a Shopping-feed Performance Max — it then advertises the WHOLE feed (one root listing group); feedLabel narrows it to a single feed. Partitioning the feed by brand/category/custom label is NOT built and is refused by name.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       dailyBudgetUsd: z.number().optional().describe('daily budget in the ACCOUNT’s currency (historical name — not necessarily USD; 1–100000) — or pass budgetResourceName'),
       budgetResourceName: z.string().optional().describe('an existing budget to reuse'),
       bidding: z.object({
@@ -16402,7 +16537,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
         path2: z.string().optional().describe('second display-URL path, ≤15 characters'),
       }).describe('the creative — Google requires every field above before a PMax campaign can serve'),
       dryRun: z.boolean().optional().describe('validate the whole tree against Google and create NOTHING'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), campaignId: z.string().optional(), status: z.string().optional(), assetGroupResourceName: z.string().optional(), brandGuidelinesEnabled: z.boolean().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -16414,7 +16549,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Keyword ideas with real Google search volume',
     description: 'Google’s own KEYWORD PLANNER: real keyword ideas with average monthly search volume, competition level and top-of-page bid estimates, so keyword choices are measured instead of guessed. Seed it with keywords[] (terms you already have), url (one landing page to mine) or site (a whole domain — the fastest way to size a competitor). Narrow by locations (place NAMES, resolved for you) and language. Results come back sorted by monthly volume. Use this BEFORE add_google_ads_keywords or create_google_ads_campaign so the ad group targets terms people actually search, and quote the volumes when you propose them. Read-only, free, spends nothing and creates nothing.',
     inputSchema: {
-      customerId: z.string().optional().describe('10-digit account id (dashes ok) — omit to use the brand’s selected default account'),
+      customerId: z.string().optional().describe('omit for the brand’s default account'),
       keywords: z.array(z.string()).optional().describe('up to 20 seed terms'),
       url: z.string().optional().describe('one page to mine for ideas'),
       site: z.string().optional().describe('a whole domain to mine, e.g. example.com'),
@@ -16426,7 +16561,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       mode: z.enum(['ideas', 'historical']).optional().describe('historical = volume, competition, bids and month-by-month searches of the keywords you pass (up to 10,000), not new ideas'),
       startMonth: z.string().optional().describe('historical only: YYYY-MM, with endMonth; default the past 12 months'),
       endMonth: z.string().optional().describe('historical only: YYYY-MM'),
-      loginCustomerId: z.string().optional().describe('manager id if operating through an MCC'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), mode: z.string().optional(), keywords: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -16507,7 +16642,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_analytics_properties', {
     title: 'List the GA4 properties shared with this profile',
-    description: 'The GA4 properties SHARED WITH THIS PROFILE, with their numeric property ids, display names and the Analytics account each sits under. NEEDS GOOGLE ANALYTICS CONNECTED to this brand: when list_connectors does not show it connected, do not call this; tell the user and give them the connect link (a call made anyway answers with that link, not an error). When it is connected, CALL THIS FIRST — every other Analytics tool needs a PROPERTY ID, which is NUMERIC (e.g. 123456789) and is NOT the "G-XXXXXXX" Measurement ID people usually know from their tracking snippet; the API accepts the numeric id and nothing else. Resolve the property yourself from this list instead of asking the user to go and find one, and only ask when two names are genuinely ambiguous. THIS IS NOT EVERY PROPERTY THE GOOGLE ACCOUNT CAN SEE, deliberately: Analytics access is handed out freely, so one login often has Viewer on many different clients\' properties, and the user ticks which ones belong to THIS profile. Only ticked properties can be reported on, and any other one is refused by name. An empty list means nothing is ticked yet — say so and point the user at Connectors > Google Analytics > Manage accounts (or call list_connector_accounts / set_connector_accounts with provider "google_analytics"); never name or guess a property. Read-only, 0 credits. Needs Google Analytics connected (Connectors > Google Analytics).',
+    description: 'The GA4 properties SHARED WITH THIS PROFILE, with their numeric property ids, display names and the Analytics account each sits under. NEEDS GOOGLE ANALYTICS CONNECTED to this brand: when list_connectors does not show it connected, do not call this; tell the user and give them the connect link (a call made anyway answers with that link, not an error). When it is connected, CALL THIS FIRST — every other Analytics tool needs a PROPERTY ID, which is NUMERIC (e.g. 123456789) and is NOT the "G-XXXXXXX" Measurement ID people usually know from their tracking snippet; the API accepts the numeric id and nothing else. Resolve the property yourself from this list instead of asking the user to go and find one, and only ask when two names are genuinely ambiguous. THIS IS NOT EVERY PROPERTY THE GOOGLE ACCOUNT CAN SEE, deliberately: Analytics access is handed out freely, so one login often has Viewer on many different clients\' properties, and the user ticks which ones belong to THIS profile. Only ticked properties can be reported on, and any other one is refused by name. An empty list means nothing is ticked yet — say so and point the user at Connectors > Google Analytics > Manage accounts (or call list_connector_accounts / set_connector_accounts with provider "google_analytics"); never name or guess a property. Read-only, free. Needs Google Analytics connected (Connectors > Google Analytics).',
     inputSchema: {},
     outputSchema: { properties: z.array(z.object({ property: z.string().optional(), displayName: z.string().optional(), account: z.string().optional(), propertyType: z.string().optional() })).optional(), count: z.number().optional(), shared: z.number().optional(), missing: z.array(z.string()).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -16521,7 +16656,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('analytics_report', {
     title: 'Run a GA4 report',
-    description: 'WHAT HAPPENED ON THE SITE — the GA4 Data API report, and the tool that answers "where is our traffic coming from", "which campaign converted", "which landing page is working". Pass metrics by name (activeUsers, sessions, screenPageViews, conversions, totalRevenue, engagementRate, bounceRate, averageSessionDuration …) and dimensions to break them down by (sessionDefaultChannelGroup, sessionSource / sessionMedium / sessionCampaignName, landingPage, pagePath, country, deviceCategory, date, eventName …). GA4 publishes hundreds of both and each property ships its OWN custom dimensions, so names are forwarded as given rather than validated against a copied list — use list_analytics_definitions to see a property\'s custom ones. THE PROPERTY IS A NUMERIC ID (e.g. 123456789), NOT the G-XXXXXXX Measurement ID — run list_analytics_properties to resolve it. Dates default to the last 28 days and accept either YYYY-MM-DD or GA4\'s relative forms ("28daysAgo", "yesterday", "today"). PERIOD OVER PERIOD IN ONE CALL: compare:"previous_period" (or "previous_year") adds the earlier period and returns per-period totals plus `change` (absolute + %) computed from GA4\'s own totals — quote it, never redo the maths; or pass up to 4 named dateRanges. comparisons put segments side by side; totals:true adds a total row. Rows come back as flat named objects. When GA4 says the data is SAMPLED, TRUNCATED, rolled into an "(other)" row or thresholded, completenessNotes says so in words; repeat those when reporting. Read-only, 0 credits.',
+    description: 'WHAT HAPPENED ON THE SITE — the GA4 Data API report, and the tool that answers "where is our traffic coming from", "which campaign converted", "which landing page is working". Pass metrics by name (activeUsers, sessions, screenPageViews, conversions, totalRevenue, engagementRate, bounceRate, averageSessionDuration …) and dimensions to break them down by (sessionDefaultChannelGroup, sessionSource / sessionMedium / sessionCampaignName, landingPage, pagePath, country, deviceCategory, date, eventName …). GA4 publishes hundreds of both and each property ships its OWN custom dimensions, so names are forwarded as given rather than validated against a copied list — use list_analytics_definitions to see a property\'s custom ones. THE PROPERTY IS A NUMERIC ID (e.g. 123456789), NOT the G-XXXXXXX Measurement ID — run list_analytics_properties to resolve it. Dates default to the last 28 days and accept either YYYY-MM-DD or GA4\'s relative forms ("28daysAgo", "yesterday", "today"). PERIOD OVER PERIOD IN ONE CALL: compare:"previous_period" (or "previous_year") adds the earlier period and returns per-period totals plus `change` (absolute + %) computed from GA4\'s own totals — quote it, never redo the maths; or pass up to 4 named dateRanges. comparisons put segments side by side; totals:true adds a total row. Rows come back as flat named objects. When GA4 says the data is SAMPLED, TRUNCATED, rolled into an "(other)" row or thresholded, completenessNotes says so in words; repeat those when reporting. Read-only, free.',
     inputSchema: {
       property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties (e.g. "123456789") — never the G-XXXXXXX Measurement ID, and it must be one SHARED with this profile'),
       metrics: z.array(z.string()).optional().describe('GA4 metric names — default ["activeUsers","sessions","screenPageViews"]'),
@@ -16557,9 +16692,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('analytics_realtime', {
     title: 'Who is on the site right now (GA4 realtime)',
-    description: 'WHO IS ON THE SITE RIGHT NOW — GA4\'s realtime report, covering roughly the last 30 minutes. Use it to see a launch, a post or a campaign landing in real time. IT IS A DIFFERENT REPORT WITH A DIFFERENT METRIC SET, NOT a shortcut for analytics_report: realtime accepts activeUsers, screenPageViews, conversions and eventCount, and REJECTS `sessions` outright — asking for sessions here returns an error, not a zero. Realtime dimensions are also narrower (unifiedScreenName, country, deviceCategory, platform, eventName …) and there is no date range at all. The property is the NUMERIC id from list_analytics_properties, never the G-XXXXXXX Measurement ID. Read-only, 0 credits.',
+    description: 'WHO IS ON THE SITE RIGHT NOW — GA4\'s realtime report, covering roughly the last 30 minutes. Use it to see a launch, a post or a campaign landing in real time. IT IS A DIFFERENT REPORT WITH A DIFFERENT METRIC SET, NOT a shortcut for analytics_report: realtime accepts activeUsers, screenPageViews, conversions and eventCount, and REJECTS `sessions` outright — asking for sessions here returns an error, not a zero. Realtime dimensions are also narrower (unifiedScreenName, country, deviceCategory, platform, eventName …) and there is no date range at all. The property is the NUMERIC id from list_analytics_properties, never the G-XXXXXXX Measurement ID. Read-only, free.',
     inputSchema: {
-      property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties — it must be one SHARED with this profile, and any other is refused by name'),
+      property: z.string().describe('NUMERIC GA4 property id from list_analytics_properties, shared with this profile'),
       metrics: z.array(z.string()).optional().describe('realtime metric names — default ["activeUsers"]. NOT the same set as analytics_report; `sessions` is not a realtime metric'),
       dimensions: z.array(z.string()).optional().describe('realtime dimension names, e.g. ["country"] or ["unifiedScreenName"]'),
       limit: z.number().optional().describe('rows, 1–1000 (default 50)'),
@@ -16573,7 +16708,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_analytics_definitions', {
     title: 'List a GA4 property’s key events, custom dimensions and metrics',
     description: 'Reads what one GA4 property already measures, from the Google Analytics Admin API through the user\u2019s own connected Google Analytics account: its key events (what GA4 counts as conversions) with each one\u2019s counting method, its custom dimensions with each one\u2019s parameter name and scope, and its custom metrics with each one\u2019s parameter name, scope and unit. Use it to learn a property\u2019s own dimension and metric names before analytics_report, and to see what exists before creating one, since GA4 custom dimensions and metrics cannot be deleted, only archived, and each property has a fixed number of them. The three lists are read separately; when one cannot be read, the reply names it in partial and says so in warning, and an empty list is never shown for it as if the property had none. property is the numeric id from list_analytics_properties and must be a property shared with this brand. Read-only; changes nothing. Free.',
-    inputSchema: { property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties — it must be one SHARED with this profile, and any other is refused by name') },
+    inputSchema: { property: z.string().describe('NUMERIC GA4 property id from list_analytics_properties, shared with this profile') },
     outputSchema: { property: z.string().optional(), keyEvents: z.array(z.any()).optional(), customDimensions: z.array(z.any()).optional(), customMetrics: z.array(z.any()).optional(), partial: z.array(z.string()).optional(), warning: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -16587,7 +16722,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Mark a GA4 event as a key event (conversion)',
     description: 'Mark an event GA4 ALREADY COLLECTS as a KEY EVENT — what GA4 calls a conversion since the 2024 rename (the resource is keyEvents; the old conversionEvents spelling is deprecated). This is what makes an event countable as a result in reports and importable into Google Ads as a conversion. THE EVENT NAME MUST MATCH AN EVENT THE SITE ALREADY SENDS ("purchase", "generate_lead", "sign_up", or a custom one) — marking an event that is never fired creates a key event that can never fire, so check list_analytics_definitions or an analytics_report broken down by eventName first. countingMethod ONCE_PER_EVENT counts EVERY occurrence; ONCE_PER_SESSION counts the event at most ONCE PER SESSION, however many times it fires in that session. Those are the only two GA4 accepts — there is no per-USER counting method, and asking for one is refused rather than quietly counted per event. The result is READ BACK from Google, never echoed from the request. The property is the NUMERIC id from list_analytics_properties. Needs the Google Analytics connection to have edit access on the property.',
     inputSchema: {
-      property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties — it must be one SHARED with this profile, and any other is refused by name'),
+      property: z.string().describe('NUMERIC GA4 property id from list_analytics_properties, shared with this profile'),
       eventName: z.string().describe('an event GA4 already collects, e.g. "purchase" / "generate_lead" / "sign_up"'),
       countingMethod: z.enum(['ONCE_PER_EVENT', 'ONCE_PER_SESSION']).optional().describe('default ONCE_PER_EVENT; ONCE_PER_SESSION counts at most once per session (GA4 publishes no per-user method)'),
     },
@@ -16602,7 +16737,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a GA4 custom dimension',
     description: 'Register an event parameter the site ALREADY SENDS as a custom dimension, so reports can break down by it (plan tier, content category, logged-in state…). TWO THINGS TO TELL THE USER BEFORE CALLING: a GA4 custom dimension CANNOT BE DELETED — only archived — and a property is capped at 50 EVENT-scoped dimensions, so a duplicate or a typo permanently burns one of them. Call list_analytics_definitions first to see what already exists. GET THE TWO NAMES THE RIGHT WAY ROUND: parameterName is the event parameter GA4 is already collecting (e.g. "customer_tier") and displayName is only the label shown in reports — swapping them silently produces a dimension that always reads "(not set)". Registering a dimension is NOT retroactive: it only collects from the moment it is created. The property is the NUMERIC id from list_analytics_properties. Needs the Google Analytics connection to have edit access on the property.',
     inputSchema: {
-      property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties — it must be one SHARED with this profile, and any other is refused by name'),
+      property: z.string().describe('NUMERIC GA4 property id from list_analytics_properties, shared with this profile'),
       parameterName: z.string().describe('the event parameter GA4 already collects, e.g. "customer_tier" — NOT the report label'),
       displayName: z.string().optional().describe('the label shown in GA4 reports — defaults to parameterName'),
       scope: z.enum(['EVENT', 'USER', 'ITEM']).optional().describe('default EVENT. The 50-dimension cap applies to EVENT scope'),
@@ -16617,9 +16752,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_analytics_metadata', {
     title: 'What a GA4 property can be asked',
-    description: 'THE VOCABULARY OF ONE PROPERTY — every dimension and metric analytics_report will accept on it, INCLUDING that property\'s own custom dimensions, each with its api name and its human label. Use this instead of guessing an api name: GA4 publishes hundreds and they are not memorable (sessions broken down by landing page is `landingPage`, revenue is `totalRevenue`, the channel grouping is `sessionDefaultChannelGroup`), and a wrong name is an error mid-conversation rather than a suggestion. analytics_report deliberately forwards names AS GIVEN — it never validates against a copied list, because that list would go stale and start refusing names Google accepts — so THIS is where a name is checked. PASS `search` almost always: unfiltered this returns several hundred rows, and a search matches both the api name and the label ("revenue", "campaign", "device"). Read-only, 0 credits.',
+    description: 'THE VOCABULARY OF ONE PROPERTY — every dimension and metric analytics_report will accept on it, INCLUDING that property\'s own custom dimensions, each with its api name and its human label. Use this instead of guessing an api name: GA4 publishes hundreds and they are not memorable (sessions broken down by landing page is `landingPage`, revenue is `totalRevenue`, the channel grouping is `sessionDefaultChannelGroup`), and a wrong name is an error mid-conversation rather than a suggestion. analytics_report deliberately forwards names AS GIVEN — it never validates against a copied list, because that list would go stale and start refusing names Google accepts — so THIS is where a name is checked. PASS `search` almost always: unfiltered this returns several hundred rows, and a search matches both the api name and the label ("revenue", "campaign", "device"). Read-only, free.',
     inputSchema: {
-      property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties — it must be one SHARED with this profile, and any other is refused by name'),
+      property: z.string().describe('NUMERIC GA4 property id from list_analytics_properties, shared with this profile'),
       search: z.string().optional().describe('substring filter over api name AND human label, e.g. "revenue", "campaign", "landing" — strongly recommended, since the unfiltered vocabulary is several hundred entries'),
     },
     outputSchema: { property: z.string().optional(), dimensions: z.any().optional(), metrics: z.any().optional(), dimensionCount: z.number().optional(), metricCount: z.number().optional(), search: z.string().optional() },
@@ -16694,7 +16829,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('check_analytics_compatibility', {
     title: 'Check a GA4 report will work, before running it',
-    description: "FREE PRE-FLIGHT FOR analytics_report — ask Google whether these dimensions and metrics can appear in ONE report together, BEFORE running the report that would fail. Use it whenever a report combines fields you have not combined before, and especially when one of them is a custom dimension: GA4 has real pairs that are each perfectly valid alone and cannot be queried together, and `analytics_report` deliberately forwards names AS GIVEN (GA4 publishes hundreds of dimensions and every property ships its own custom ones, so validating against a copied list would go stale and start REFUSING names Google accepts). Pass EXACTLY what you would pass to analytics_report — same metrics, same dimensions, same filters — and it returns which fields are INCOMPATIBLE so you can drop one and run the real report once. IT DOES NOT CHECK THAT A NAME EXISTS: an unknown api name is refused by Google outright, and list_analytics_metadata is what resolves names. Read-only, 0 credits.",
+    description: "FREE PRE-FLIGHT FOR analytics_report — ask Google whether these dimensions and metrics can appear in ONE report together, BEFORE running the report that would fail. Use it whenever a report combines fields you have not combined before, and especially when one of them is a custom dimension: GA4 has real pairs that are each perfectly valid alone and cannot be queried together, and `analytics_report` deliberately forwards names AS GIVEN (GA4 publishes hundreds of dimensions and every property ships its own custom ones, so validating against a copied list would go stale and start REFUSING names Google accepts). Pass EXACTLY what you would pass to analytics_report — same metrics, same dimensions, same filters — and it returns which fields are INCOMPATIBLE so you can drop one and run the real report once. IT DOES NOT CHECK THAT A NAME EXISTS: an unknown api name is refused by Google outright, and list_analytics_metadata is what resolves names. Read-only, free.",
     inputSchema: {
       property: z.string().describe('NUMERIC GA4 property id'),
       metrics: z.array(z.string()).optional().describe('the same metrics you would send to analytics_report (defaults to the same three it defaults to)'),
@@ -16714,7 +16849,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_analytics_google_ads_links', {
     title: 'Which Google Ads accounts a GA4 property is linked to',
-    description: "Which Google Ads accounts a GA4 property is linked to, and whether each link has PERSONALIZED ADVERTISING on — the flag that decides whether GA4 audiences and remarketing events reach Google Ads at all. RUN THIS BEFORE two claims: that a GA4 audience can be remarketed to, and that a Google Ads campaign's missing conversion data is a Google Ads problem. For a GA4-first advertiser the conversions come from this link, so an unlinked property is the usual cause and no error anywhere says so. Read-only, 0 credits. Needs Google Analytics connected.",
+    description: "Which Google Ads accounts a GA4 property is linked to, and whether each link has PERSONALIZED ADVERTISING on — the flag that decides whether GA4 audiences and remarketing events reach Google Ads at all. RUN THIS BEFORE two claims: that a GA4 audience can be remarketed to, and that a Google Ads campaign's missing conversion data is a Google Ads problem. For a GA4-first advertiser the conversions come from this link, so an unlinked property is the usual cause and no error anywhere says so. Read-only, free. Needs Google Analytics connected.",
     inputSchema: { property: z.string().describe('the NUMERIC GA4 property id from list_analytics_properties — never the G-XXXXXXX Measurement ID') },
     outputSchema: { property: z.string().optional(), count: z.number().optional(), links: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -16754,7 +16889,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_analytics_audiences', {
     title: 'List the GA4 audiences on a property',
-    description: "The GA4 audiences (remarketing lists) on a property, WITH whether they can actually be used in Google Ads — it reads the Google Ads link state alongside them, because an audience on an unlinked property is a silent dead end that reports no error anywhere. ARCHIVED audiences are not listed, so absence here is not proof one never existed. GA4's PREDEFINED audiences ('All Users', 'Purchasers') ARE returned, and they come back with clauseCount 0, because Google defines them internally rather than with filter clauses; that is normal and is not a broken audience. Read-only, 0 credits.",
+    description: "The GA4 audiences (remarketing lists) on a property, WITH whether they can actually be used in Google Ads — it reads the Google Ads link state alongside them, because an audience on an unlinked property is a silent dead end that reports no error anywhere. ARCHIVED audiences are not listed, so absence here is not proof one never existed. GA4's PREDEFINED audiences ('All Users', 'Purchasers') ARE returned, and they come back with clauseCount 0, because Google defines them internally rather than with filter clauses; that is normal and is not a broken audience. Read-only, free.",
     inputSchema: { property: z.string().describe('the NUMERIC GA4 property id') },
     outputSchema: { property: z.string().optional(), count: z.number().optional(), audiences: z.array(z.any()).optional(), googleAds: z.any().optional(), ready: z.boolean().nullable().optional(), note: z.string().optional(), listNote: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -16927,7 +17062,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_tag_manager_containers', {
     title: 'List the Tag Manager containers shared with this profile',
-    description: "The Google Tag Manager containers SHARED WITH THIS PROFILE, with the exact containerPath every other Tag Manager tool needs. CALL THIS FIRST. A container is addressed by PATH, \"accounts/<id>/containers/<id>\", never by the GTM-XXXXXX public id a human reads off the snippet: no Tag Manager method accepts the public id, so passing one is refused. Each row carries the public id beside the path so you can match what the user says to what the API wants. THIS IS NOT EVERY CONTAINER THE GOOGLE ACCOUNT CAN SEE: one agency login routinely administers every client's container, and a container is not data about a client, it is control of what runs on their website, so the user ticks which containers belong to THIS profile and only those are reachable. An empty list means nothing is ticked yet: say so and point the user at Connectors, Google Tag Manager, Manage accounts (or call list_connector_accounts with provider google_tag_manager, then set_connector_accounts). Never name or guess a container. Read-only, free. Read-only, 0 credits. Needs Google Tag Manager connected.",
+    description: "The Google Tag Manager containers SHARED WITH THIS PROFILE, with the exact containerPath every other Tag Manager tool needs. CALL THIS FIRST. A container is addressed by PATH, \"accounts/<id>/containers/<id>\", never by the GTM-XXXXXX public id a human reads off the snippet: no Tag Manager method accepts the public id, so passing one is refused. Each row carries the public id beside the path so you can match what the user says to what the API wants. THIS IS NOT EVERY CONTAINER THE GOOGLE ACCOUNT CAN SEE: one agency login routinely administers every client's container, and a container is not data about a client, it is control of what runs on their website, so the user ticks which containers belong to THIS profile and only those are reachable. An empty list means nothing is ticked yet: say so and point the user at Connectors, Google Tag Manager, Manage accounts (or call list_connector_accounts with provider google_tag_manager, then set_connector_accounts). Never name or guess a container. Read-only, free. Read-only, free. Needs Google Tag Manager connected.",
     inputSchema: {},
     outputSchema: { containers: z.array(z.object({ containerPath: z.string().optional(), publicId: z.string().optional(), name: z.string().optional(), accountName: z.string().optional() })).optional(), count: z.number().optional(), shared: z.number().optional(), missing: z.array(z.string()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17168,7 +17303,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('list_search_console_sites', {
     title: 'List the Search Console properties shared with this profile',
-    description: 'The Google Search Console properties SHARED WITH THIS PROFILE, each with the exact property string every other Search Console tool takes and the connected account\'s permission level on it. NEEDS GOOGLE SEARCH CONSOLE CONNECTED to this brand: when list_connectors does not show it connected, do not call this or any Search Console tool; tell the user it is not connected and give them the connect link (a call made anyway answers with that link, not an error). When it is connected, CALL THIS FIRST. A property is EITHER "sc-domain:example.com" (a Domain property, covering every scheme and subdomain) OR the full URL-prefix form "https://example.com/" including scheme and trailing slash — Google treats those as different properties and one of them will 403, so resolve it here rather than guessing, and never pass a bare domain. A third kind, "sc-creator-profile:…", is a PLATFORM property: a YouTube, Instagram, TikTok or X profile, returned with its platform and handle; search_console_performance reads it like a site (its pages are the posts and videos), but it has no sitemaps or URL inspection. THIS IS NOT EVERY PROPERTY THE GOOGLE ACCOUNT CAN SEE, deliberately: one login commonly holds a dozen clients\' properties, so the user ticks which belong to THIS profile and any other one is refused by name. An empty list means nothing is ticked yet — say so and point the user at Connectors > Google Search Console > Manage accounts (or call list_connector_accounts / set_connector_accounts with provider "google_search_console"); never name or guess a property. A row whose permissionLevel is siteUnverifiedUser will refuse every later call. Read-only, 0 credits. Needs Google Search Console connected.',
+    description: 'The Google Search Console properties SHARED WITH THIS PROFILE, each with the exact property string every other Search Console tool takes and the connected account\'s permission level on it. NEEDS GOOGLE SEARCH CONSOLE CONNECTED to this brand: when list_connectors does not show it connected, do not call this or any Search Console tool; tell the user it is not connected and give them the connect link (a call made anyway answers with that link, not an error). When it is connected, CALL THIS FIRST. A property is EITHER "sc-domain:example.com" (a Domain property, covering every scheme and subdomain) OR the full URL-prefix form "https://example.com/" including scheme and trailing slash — Google treats those as different properties and one of them will 403, so resolve it here rather than guessing, and never pass a bare domain. A third kind, "sc-creator-profile:…", is a PLATFORM property: a YouTube, Instagram, TikTok or X profile, returned with its platform and handle; search_console_performance reads it like a site (its pages are the posts and videos), but it has no sitemaps or URL inspection. THIS IS NOT EVERY PROPERTY THE GOOGLE ACCOUNT CAN SEE, deliberately: one login commonly holds a dozen clients\' properties, so the user ticks which belong to THIS profile and any other one is refused by name. An empty list means nothing is ticked yet — say so and point the user at Connectors > Google Search Console > Manage accounts (or call list_connector_accounts / set_connector_accounts with provider "google_search_console"); never name or guess a property. A row whose permissionLevel is siteUnverifiedUser will refuse every later call. Read-only, free. Needs Google Search Console connected.',
     inputSchema: {},
     outputSchema: { sites: z.array(z.object({ siteUrl: z.string().optional(), permissionLevel: z.string().optional(), propertyType: z.string().optional(), platformProperty: z.object({ platform: z.string().nullable().optional(), handle: z.string().nullable().optional() }).optional() })).optional(), count: z.number().optional(), shared: z.number().optional(), missing: z.array(z.string()).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17182,7 +17317,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('search_console_performance', {
     title: 'What people searched for on Google, and what they clicked',
-    description: 'THE REAL SEARCH TERMS — Google Search Console\'s performance report. `dimensions:["query"]` returns the literal words people typed to reach this brand, with impressions, clicks, CTR and average position; `dimensions:["page","query"]` answers "which landing page already wins this demand", i.e. where paid traffic should point. Also country, device, searchAppearance, date, hour. `preset:"questions"` (also ai_prompts, long_tail, how_to, comparisons, pricing, best_of, troubleshooting, definitions) lists the matching queries the site already shows up for, flags high-impression low-click ones and suggests adding each as a heading or FAQ with a direct answer. Useful before mine_angles or plan_ad: this is first-party MEASURED demand language, not a competitor\'s guess or a keyword planner\'s model, and Google Analytics does not have it. startDate and endDate are REQUIRED, exact YYYY-MM-DD in Pacific time (no "28daysAgo"). WHENEVER YOU REPORT THESE NUMBERS, SAY: (1) rows are the TOP ones, not all of them, by Google\'s own statement; (2) anonymised queries are WITHHELD, so clicks summed per query will not equal the property total and that gap is not an error; (3) the default dataState "final" lags roughly 2-3 days, and "all" returns fresh partial data that will still change. Search Console keeps 16 months of history. GENERATIVE AI: `scope:"generativeAi"` returns ONLY the clicks, impressions and CTR the property earned inside Google\'s AI features (AI Overviews, AI Mode, Discover\'s AI features), with data from 2026-05-18, for type web, webMultimodal or discover. It has NO average position and NO query, brandedClassification or searchAppearance breakdown — group by page (which pages AI features cited), country, device, date or hour — and when you report it, say these are AI-feature numbers, not total search. PLATFORM PROPERTIES: a siteUrl starting "sc-creator-profile:" is a YouTube, Instagram, TikTok or X profile; it reads the same way (overall and generativeAi), with the posts and videos as pages. Read-only, 0 credits.',
+    description: 'THE REAL SEARCH TERMS — Google Search Console\'s performance report. `dimensions:["query"]` returns the literal words people typed to reach this brand, with impressions, clicks, CTR and average position; `dimensions:["page","query"]` answers "which landing page already wins this demand", i.e. where paid traffic should point. Also country, device, searchAppearance, date, hour. `preset:"questions"` (also ai_prompts, long_tail, how_to, comparisons, pricing, best_of, troubleshooting, definitions) lists the matching queries the site already shows up for, flags high-impression low-click ones and suggests adding each as a heading or FAQ with a direct answer. Useful before mine_angles or plan_ad: this is first-party MEASURED demand language, not a competitor\'s guess or a keyword planner\'s model, and Google Analytics does not have it. startDate and endDate are REQUIRED, exact YYYY-MM-DD in Pacific time (no "28daysAgo"). WHENEVER YOU REPORT THESE NUMBERS, SAY: (1) rows are the TOP ones, not all of them, by Google\'s own statement; (2) anonymised queries are WITHHELD, so clicks summed per query will not equal the property total and that gap is not an error; (3) the default dataState "final" lags roughly 2-3 days, and "all" returns fresh partial data that will still change. Search Console keeps 16 months of history. GENERATIVE AI: `scope:"generativeAi"` returns ONLY the clicks, impressions and CTR the property earned inside Google\'s AI features (AI Overviews, AI Mode, Discover\'s AI features), with data from 2026-05-18, for type web, webMultimodal or discover. It has NO average position and NO query, brandedClassification or searchAppearance breakdown — group by page (which pages AI features cited), country, device, date or hour — and when you report it, say these are AI-feature numbers, not total search. PLATFORM PROPERTIES: a siteUrl starting "sc-creator-profile:" is a YouTube, Instagram, TikTok or X profile; it reads the same way (overall and generativeAi), with the posts and videos as pages. Read-only, free.',
     inputSchema: {
       siteUrl: z.string().describe('the exact property string from list_search_console_sites — "sc-domain:example.com", "https://example.com/" or "sc-creator-profile:…" for a social profile; never a bare domain, and it must be one SHARED with this profile'),
       startDate: z.string().describe('YYYY-MM-DD, required, Pacific time, inclusive'),
@@ -17207,7 +17342,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('search_console_url_inspection', {
     title: 'Is this page actually in Google?',
-    description: 'THE LIVE INDEX STATUS OF ONE PAGE, straight from Google: the index verdict, coverage state, whether robots.txt allows it, which URL Google picked as canonical versus the one the page itself declares, when it was last crawled and as which crawler, plus rich-result and mobile-usability verdicts. This is the tool for "why is this page getting no traffic" — a page Google cannot crawl, or whose canonical Google has reassigned to a different URL, will never rank however good the copy is. THE URL MUST SIT INSIDE THE PROPERTY: a URL-prefix property covers only its own prefix, while an "sc-domain:" property covers every scheme and subdomain. Important: QUOTA — Google allows 2,000 inspections per DAY and 600 per minute PER SITE, and that is the CUSTOMER\'S property quota, not ours: inspect the handful of URLs the question is actually about and NEVER loop this over a sitemap, a page list or a crawl. Read-only, 0 credits.',
+    description: 'THE LIVE INDEX STATUS OF ONE PAGE, straight from Google: the index verdict, coverage state, whether robots.txt allows it, which URL Google picked as canonical versus the one the page itself declares, when it was last crawled and as which crawler, plus rich-result and mobile-usability verdicts. This is the tool for "why is this page getting no traffic" — a page Google cannot crawl, or whose canonical Google has reassigned to a different URL, will never rank however good the copy is. THE URL MUST SIT INSIDE THE PROPERTY: a URL-prefix property covers only its own prefix, while an "sc-domain:" property covers every scheme and subdomain. Important: QUOTA — Google allows 2,000 inspections per DAY and 600 per minute PER SITE, and that is the CUSTOMER\'S property quota, not ours: inspect the handful of URLs the question is actually about and NEVER loop this over a sitemap, a page list or a crawl. Read-only, free.',
     inputSchema: {
       siteUrl: z.string().describe('the exact property string from list_search_console_sites, and it must be one SHARED with this profile'),
       inspectionUrl: z.string().describe('the full URL to inspect, e.g. "https://example.com/pricing" — it must be under the property'),
@@ -17224,7 +17359,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_search_console_sitemaps', {
     title: 'List a property’s sitemaps, with submitted-vs-indexed counts',
-    description: 'The sitemaps registered on a Search Console property: when each was last submitted and last downloaded by Google, whether Google has processed it yet, its error and warning counts, and per content type how many URLs it SUBMITTED against how many are INDEXED. That last pair is the fastest read on whether a site has an indexing problem rather than a ranking one. Pass `feedpath` for one sitemap instead of the list, or `sitemapIndex` to list the sitemaps inside an index file. An empty list is a real answer — the property has no sitemap registered — and is not a failure. Read-only, 0 credits.',
+    description: 'The sitemaps registered on a Search Console property: when each was last submitted and last downloaded by Google, whether Google has processed it yet, its error and warning counts, and per content type how many URLs it SUBMITTED against how many are INDEXED. That last pair is the fastest read on whether a site has an indexing problem rather than a ranking one. Pass `feedpath` for one sitemap instead of the list, or `sitemapIndex` to list the sitemaps inside an index file. An empty list is a real answer — the property has no sitemap registered — and is not a failure. Read-only, free.',
     inputSchema: {
       siteUrl: z.string().describe('the exact property string from list_search_console_sites'),
       feedpath: z.string().optional().describe('the FULL url of one sitemap, e.g. "https://example.com/sitemap.xml"'),
@@ -17296,7 +17431,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_bing_webmaster_sites', {
     title: 'List the Bing Webmaster sites shared with this profile',
-    description: 'The Bing Webmaster Tools sites SHARED WITH THIS PROFILE, each exactly as Bing holds it (e.g. "https://example.com"). CALL THIS FIRST — every other Bing tool takes that exact string. THIS IS NOT EVERY SITE THE CONNECTION CAN REACH: Microsoft issues one key per USER covering every site that Bing account verified, so the user ticks which belong to THIS profile and any other one is refused by name. An empty list means nothing is ticked yet — point the user at Connectors > Bing Webmaster Tools > Manage accounts (or call set_connector_accounts with provider "bing_webmaster") and never name or guess a site. A site flagged not verified will refuse every later call. Read-only, 0 credits.',
+    description: 'The Bing Webmaster Tools sites SHARED WITH THIS PROFILE, each exactly as Bing holds it (e.g. "https://example.com"). CALL THIS FIRST — every other Bing tool takes that exact string. THIS IS NOT EVERY SITE THE CONNECTION CAN REACH: Microsoft issues one key per USER covering every site that Bing account verified, so the user ticks which belong to THIS profile and any other one is refused by name. An empty list means nothing is ticked yet — point the user at Connectors > Bing Webmaster Tools > Manage accounts (or call set_connector_accounts with provider "bing_webmaster") and never name or guess a site. A site flagged not verified will refuse every later call. Read-only, free.',
     inputSchema: {},
     outputSchema: { sites: z.array(z.object({ siteUrl: z.string().optional(), isVerified: z.boolean().optional() })).optional(), count: z.number().optional(), shared: z.number().optional(), missing: z.array(z.string()).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17310,7 +17445,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bing_webmaster_traffic', {
     title: 'Bing clicks and impressions',
-    description: 'Bing clicks and impressions over time — for the whole site (mode "site", the default), for one page (mode "page", needs `url`), or for every page under one directory (mode "directory", needs `url`). Bing is a smaller share of search than Google, but its index is what Copilot and ChatGPT web search read from, so this is the answer-engine visibility read rather than a second traffic report. An unknown mode is refused by name. Read-only, 0 credits.',
+    description: 'Bing clicks and impressions over time — for the whole site (mode "site", the default), for one page (mode "page", needs `url`), or for every page under one directory (mode "directory", needs `url`). Bing is a smaller share of search than Google, but its index is what Copilot and ChatGPT web search read from, so this is the answer-engine visibility read rather than a second traffic report. An unknown mode is refused by name. Read-only, free.',
     inputSchema: {
       siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites, and it must be one SHARED with this profile'),
       mode: z.string().optional().describe('site (default) | page | directory'),
@@ -17325,9 +17460,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bing_webmaster_query_stats', {
     title: 'What people searched on Bing, and which pages they landed on',
-    description: 'The Bing twin of search_console_performance, split by what you want pinned. Modes: "queries" (top search terms for the site, the default), "pages" (top pages), "pageQueries" (which queries brought traffic to one `page`), "queryPages" (which pages one `query` landed on), "queryPageDetail" (one query on one page, day by day). Worth reading BESIDE Search Console rather than instead of it — the two engines\' demand language genuinely differs, and Bing is the one feeding Copilot and ChatGPT. MICROSOFT UPDATES THIS DATA WEEKLY by their own statement, so it lags Search Console and will not move day to day; do not report a flat week as a drop. An unknown mode is refused by name. Read-only, 0 credits.',
+    description: 'The Bing twin of search_console_performance, split by what you want pinned. Modes: "queries" (top search terms for the site, the default), "pages" (top pages), "pageQueries" (which queries brought traffic to one `page`), "queryPages" (which pages one `query` landed on), "queryPageDetail" (one query on one page, day by day). Worth reading BESIDE Search Console rather than instead of it — the two engines\' demand language genuinely differs, and Bing is the one feeding Copilot and ChatGPT. MICROSOFT UPDATES THIS DATA WEEKLY by their own statement, so it lags Search Console and will not move day to day; do not report a flat week as a drop. An unknown mode is refused by name. Read-only, free.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       mode: z.string().optional().describe('queries (default) | pages | pageQueries | queryPages | queryPageDetail'),
       query: z.string().optional().describe('required for queryPages and queryPageDetail'),
       page: z.string().optional().describe('the full page URL — required for pageQueries and queryPageDetail'),
@@ -17340,7 +17475,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bing_webmaster_keywords', {
     title: 'Keyword research with real impression volumes, no ad spend',
-    description: 'REAL SEARCH DEMAND FOR ANY TERM, free. Modes: "keyword" (impressions for exactly this term over a date range), "related" (the same for terms Bing considers related — the one to use for expanding a seed into a list), "history" (the term\'s historical series). This is the closest thing in Hermoso to a free keyword planner: google_ads_keyword_ideas needs a connected Google Ads account, and this needs only a Bing Webmaster Tools connection. NOT SITE-SCOPED — these are Microsoft\'s signatures and they take no site, so it works for ANY term including a competitor\'s brand, and no property tick list applies. `country` AND `language` are BOTH REQUIRED and are deliberately never defaulted: a search volume with no market is unactionable, and picking one for you would answer confidently about the wrong country. Read-only, 0 credits.',
+    description: 'REAL SEARCH DEMAND FOR ANY TERM, free. Modes: "keyword" (impressions for exactly this term over a date range), "related" (the same for terms Bing considers related — the one to use for expanding a seed into a list), "history" (the term\'s historical series). This is the closest thing in Hermoso to a free keyword planner: google_ads_keyword_ideas needs a connected Google Ads account, and this needs only a Bing Webmaster Tools connection. NOT SITE-SCOPED — these are Microsoft\'s signatures and they take no site, so it works for ANY term including a competitor\'s brand, and no property tick list applies. `country` AND `language` are BOTH REQUIRED and are deliberately never defaulted: a search volume with no market is unactionable, and picking one for you would answer confidently about the wrong country. Read-only, free.',
     inputSchema: {
       q: z.string().describe('the keyword to look up, e.g. "running shoes"'),
       mode: z.string().optional().describe('keyword (default) | related | history'),
@@ -17357,9 +17492,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bing_webmaster_crawl', {
     title: 'Can Bing crawl this site?',
-    description: 'Whether Bing can actually reach the site\'s pages: crawl statistics (mode "stats"), the URLs with problems (mode "issues", the default), one page\'s index detail (mode "page", needs `url`), a directory\'s (mode "directory"), or the crawl settings themselves (mode "settings"). Issue names are DECODED from Bing\'s bitmask into readable ones — Code301, Code302, Code4xx, Code5xx, BlockedByRobotsTxt, ContainsMalware, ImportantUrlBlockedByRobotsTxt, DnsErrors, TimeOutErrors — because the raw JSON hands back an integer that means nothing on its own, and a bit Microsoft has added since is reported as unknown rather than dropped. Microsoft notes it may take a few days for a FIXED issue to disappear from this list, so a listed issue is not proof it is still live. Read-only, 0 credits.',
+    description: 'Whether Bing can actually reach the site\'s pages: crawl statistics (mode "stats"), the URLs with problems (mode "issues", the default), one page\'s index detail (mode "page", needs `url`), a directory\'s (mode "directory"), or the crawl settings themselves (mode "settings"). Issue names are DECODED from Bing\'s bitmask into readable ones — Code301, Code302, Code4xx, Code5xx, BlockedByRobotsTxt, ContainsMalware, ImportantUrlBlockedByRobotsTxt, DnsErrors, TimeOutErrors — because the raw JSON hands back an integer that means nothing on its own, and a bit Microsoft has added since is reported as unknown rather than dropped. Microsoft notes it may take a few days for a FIXED issue to disappear from this list, so a listed issue is not proof it is still live. Read-only, free.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       mode: z.string().optional().describe('issues (default) | stats | page | directory | settings'),
       url: z.string().optional().describe('required for page and directory modes'),
       page: z.number().optional().describe('zero-based results page, directory mode'),
@@ -17372,9 +17507,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bing_webmaster_links', {
     title: 'Inbound links as Bing sees them',
-    description: 'Inbound links according to Bing: counts per page (mode "counts", the default), the inbound links pointing at one page (mode "page", needs `url`), or the pages the site owner has declared as connected (mode "connected"). Read-only, 0 credits.',
+    description: 'Inbound links according to Bing: counts per page (mode "counts", the default), the inbound links pointing at one page (mode "page", needs `url`), or the pages the site owner has declared as connected (mode "connected"). Read-only, free.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       mode: z.string().optional().describe('counts (default) | page | connected'),
       url: z.string().optional().describe('required for page mode — the page whose inbound links you want'),
       page: z.number().optional().describe('zero-based results page'),
@@ -17387,8 +17522,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('bing_webmaster_submission_quota', {
     title: 'How many URLs can still be submitted to Bing today',
-    description: 'How many URLs this site may still submit to Bing today and this month, plus the separate content-submission budget. BING SETS THIS PER SITE AND IT VARIES — Microsoft\'s own documented example allows 5 a day and 24 a month — so it is always read live and never assumed. Check it before promising anyone a bulk submission, because Bing rejects an over-quota batch as a WHOLE rather than taking what fits. Read-only, 0 credits.',
-    inputSchema: { siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites') },
+    description: 'How many URLs this site may still submit to Bing today and this month, plus the separate content-submission budget. BING SETS THIS PER SITE AND IT VARIES — Microsoft\'s own documented example allows 5 a day and 24 a month — so it is always read live and never assumed. Check it before promising anyone a bulk submission, because Bing rejects an over-quota batch as a WHOLE rather than taking what fits. Read-only, free.',
+    inputSchema: { siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites') },
     outputSchema: { siteUrl: z.string().optional(), urlSubmission: z.record(z.any()).optional(), contentSubmission: z.record(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -17399,7 +17534,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Submit URLs to Bing for indexing',
     description: 'Submit URLs to Bing for indexing — the fastest way to get a new or changed page crawled by Bing, and therefore into Copilot and ChatGPT web search. THE SITE\'S REMAINING DAILY QUOTA IS READ FIRST and a batch that would exceed it is refused with the real number rather than half-submitted, because Bing rejects an over-quota batch as a whole and a partial failure leaves you unable to say which URLs made it. Bing accepts at most 500 per batch (Microsoft\'s own limit) and the site\'s daily quota is usually far lower. THE CONFIRMATION IS BING\'S QUOTA COUNTER MOVING: its submit methods return no body at all, so the answer reports the counter before and after rather than claiming success from a 200. 0 credits.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       urls: z.array(z.string()).describe('full URLs on THIS site — a URL on another host is refused before anything is submitted'),
     },
     outputSchema: { siteUrl: z.string().optional(), submitted: z.number().optional(), urls: z.array(z.string()).optional(), method: z.string().optional(), quotaBefore: z.number().optional(), quotaAfter: z.number().optional(), quotaSpent: z.number().optional(), note: z.string().optional() },
@@ -17410,9 +17545,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_bing_webmaster_sitemaps', {
     title: 'The sitemaps Bing has for this site',
-    description: 'The sitemaps registered for this site — Bing calls them FEEDS — with the status, URL count, file size and last-crawled date Bing holds for each. This is the read to make BEFORE submitting or removing one, because both of those are addressed by the sitemap\'s full URL exactly as Bing stores it. Pass `feedUrl` to expand a sitemap INDEX into its child sitemaps (Microsoft\'s GetFeedDetails); an empty answer for a plain non-index sitemap is a real answer, not a failure. Read-only, 0 credits.',
+    description: 'The sitemaps registered for this site — Bing calls them FEEDS — with the status, URL count, file size and last-crawled date Bing holds for each. This is the read to make BEFORE submitting or removing one, because both of those are addressed by the sitemap\'s full URL exactly as Bing stores it. Pass `feedUrl` to expand a sitemap INDEX into its child sitemaps (Microsoft\'s GetFeedDetails); an empty answer for a plain non-index sitemap is a real answer, not a failure. Read-only, free.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       feedUrl: z.string().optional().describe('optional — the full URL of a sitemap INDEX, to list its children'),
     },
     outputSchema: { siteUrl: z.string().optional(), feedUrl: z.string().optional(), method: z.string().optional(), sitemaps: z.array(z.any()).optional(), count: z.number().optional(), note: z.string().optional() },
@@ -17425,7 +17560,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Register a sitemap with Bing',
     description: 'Register a sitemap with Bing so it discovers new and changed pages by itself — the durable twin of submit_bing_webmaster_urls, which spends a small per-site daily quota every time. Takes the sitemap\'s FULL URL, not a path. Bing accepts Sitemap, RSS 2.0, Atom 0.3, Atom 1.0 and plain text files (Microsoft\'s own list). A sitemap hosted on ANOTHER host is not refused — Bing allows that when the other host is also verified — but it is called out, because it is the likeliest reason one silently never crawls. SubmitFeed returns no body whatsoever, so the answer is read back from Bing\'s own feed list and reports what Bing says rather than that the call returned. 0 credits.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       feedUrl: z.string().describe('the FULL sitemap URL, e.g. "https://example.com/sitemap.xml"'),
     },
     outputSchema: { siteUrl: z.string().optional(), feedUrl: z.string().optional(), submitted: z.boolean().optional(), confirmed: z.boolean().nullable().optional(), sitemap: z.any().optional(), note: z.string().optional() },
@@ -17438,7 +17573,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Remove a sitemap from Bing',
     description: 'Remove a sitemap from Bing. GATED ON BLAST RADIUS, not just on intent: called WITHOUT `confirm` it removes nothing and reports what Bing says that sitemap actually carries — its URL count, status and type — and a sitemap carrying any URLs then ALSO needs `confirmUrlCount` set to that number. confirm:true proves you meant to remove something; the echoed count proves you aimed at the sitemap you inspected rather than one that merely shares a name. A sitemap Bing reports as empty stays a one-call removal. Removing it does NOT remove those pages from Bing\'s index — Bing simply stops using it to find new ones — and it can be submitted again at any time. If the read-back that confirms the removal cannot run, the answer says "could not tell", never "removed". 0 credits.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       feedUrl: z.string().describe('the FULL sitemap URL to remove, exactly as list_bing_webmaster_sitemaps shows it'),
       confirm: z.boolean().optional().describe('must be true; without it nothing is removed and you get the radius instead'),
       confirmUrlCount: z.number().optional().describe('the URL count Bing reports for that sitemap — required when it carries any'),
@@ -17452,9 +17587,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_bing_webmaster_fetched_urls', {
     title: 'What Bingbot fetched on demand',
-    description: 'The URLs fetched on demand as Bingbot for this site, or one of them in detail (pass `url`) including what Bingbot actually received. This is how you see a page through the CRAWLER\'s eyes rather than a browser\'s — a robots block, a redirect chain or a JS-only page all look fine in a browser and wrong here. An empty list means nothing has been fetched on demand yet, which is a real answer and not a failure. Read-only, 0 credits.',
+    description: 'The URLs fetched on demand as Bingbot for this site, or one of them in detail (pass `url`) including what Bingbot actually received. This is how you see a page through the CRAWLER\'s eyes rather than a browser\'s — a robots block, a redirect chain or a JS-only page all look fine in a browser and wrong here. An empty list means nothing has been fetched on demand yet, which is a real answer and not a failure. Read-only, free.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       url: z.string().optional().describe('optional — one full URL, for the stored detail of that fetch'),
     },
     outputSchema: { siteUrl: z.string().optional(), url: z.string().optional(), method: z.string().optional(), rows: z.array(z.any()).optional(), count: z.number().optional(), note: z.string().optional() },
@@ -17467,7 +17602,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Ask Bingbot to fetch a page now',
     description: 'Ask Bingbot to fetch one URL now, so you can then read back what the crawler actually received with list_bing_webmaster_fetched_urls. THE FETCH IS QUEUED, NOT PERFORMED WHILE YOU WAIT — so "it has not appeared in the fetched list yet" is the normal FIRST answer, and it is reported as "requested, not yet done" rather than as a failure or as success. A URL that is not on this site is refused before anything is requested. 0 credits.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       url: z.string().describe('the full URL on THIS site for Bingbot to fetch'),
     },
     outputSchema: { siteUrl: z.string().optional(), url: z.string().optional(), requested: z.boolean().optional(), confirmed: z.boolean().nullable().optional(), note: z.string().optional() },
@@ -17480,7 +17615,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Hand Bing a page\'s content directly',
     description: 'Give Bing a page\'s content DIRECTLY instead of waiting for it to crawl — for a page Bingbot renders badly or cannot reach. YOU PASS THE HTML AND NOTHING ELSE: Microsoft\'s httpMessage parameter is a base64 raw HTTP response whose status line and every header must end CRLF with exactly two CRLFs before the body, and an LF-only message is accepted with a 200 while indexing nothing useful — a silent wrong answer — so Hermoso builds that framing and computes Content-Length itself. Optional `structuredData` carries JSON-LD for non-HTML content such as images or PDFs; `dynamicServing` is left at "none" unless the site really does serve different content per device, because declaring otherwise is a claim about the customer\'s infrastructure. This spends the CONTENT submission budget, which is separate from the URL one and is read first — check both with bing_webmaster_submission_quota. Max 10MB per submission. 0 credits.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       url: z.string().describe('the full URL on this site that this content belongs to'),
       html: z.string().describe('the page content Bing should index for that URL'),
       status: z.number().optional().describe('HTTP status for the message, default 200'),
@@ -17519,7 +17654,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Remove a site from the Bing Webmaster account',
     description: 'Remove a site from the connected Bing Webmaster account — the heaviest thing in this connector. GATED ON BLAST RADIUS: called WITHOUT `confirm` it removes nothing and reports whether Bing holds the site as VERIFIED and how many sitemaps are registered on it; a site that is verified or has any sitemaps then ALSO needs `confirmSiteUrl` set to that exact site string, which is a fact you only have after inspecting it. A site that was never verified and has no sitemaps is the empty radius and stays a one-call removal — friction that does not scale with the loss just gets routed around. RE-ADDING A VERIFIED SITE LATER MEANS PROVING OWNERSHIP FROM SCRATCH; no API restores it. Nothing about the site itself or its Bing ranking changes. The site is also dropped from this brand\'s shared list, and if the read-back that confirms the removal cannot run the answer says "could not tell", never "removed". 0 credits.',
     inputSchema: {
-      siteUrl: z.string().describe('the exact site string from list_bing_webmaster_sites'),
+      siteUrl: z.string().describe('exact site string from list_bing_webmaster_sites'),
       confirm: z.boolean().optional().describe('must be true; without it nothing is removed and you get the radius instead'),
       confirmSiteUrl: z.string().optional().describe('the exact site string again — required unless the site is unverified with no sitemaps'),
     },
@@ -17624,7 +17759,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_posthog_projects', {
     title: 'List the PostHog projects this key can see',
-    description: 'The PostHog projects the connected personal API key can see, and which ONE this profile is pointed at. Only the ACTIVE project is readable. That is deliberate: PostHog\'s API otherwise falls back to "the last project you visited in the UI", which would make every answer depend on the user\'s browsing history, so Hermoso pins a project at connect time instead of relying on their implicit default. To move this profile to a different project, the user reconnects PostHog under Connectors > PostHog, or with connect_connector, with that project id. Read-only, 0 credits.',
+    description: 'The PostHog projects the connected personal API key can see, and which ONE this profile is pointed at. Only the ACTIVE project is readable. That is deliberate: PostHog\'s API otherwise falls back to "the last project you visited in the UI", which would make every answer depend on the user\'s browsing history, so Hermoso pins a project at connect time instead of relying on their implicit default. To move this profile to a different project, the user reconnects PostHog under Connectors > PostHog, or with connect_connector, with that project id. Read-only, free.',
     inputSchema: {},
     outputSchema: { projects: z.array(z.any()).optional(), count: z.number().optional(), active: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17635,7 +17770,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('posthog_query', {
     title: 'Ask PostHog a question in HogQL',
-    description: 'ASK POSTHOG A QUESTION IN HogQL — their SQL dialect over the `events`, `persons` and `sessions` tables. Use it for per-user funnels, retention and custom breakdowns, e.g. `SELECT properties.$current_url, count() FROM events WHERE event = \'$pageview\' AND timestamp > now() - INTERVAL 7 DAY GROUP BY 1 ORDER BY 2 DESC`. IT IS NOT AN EXPORTER AND MUST NEVER BE LOOPED — PostHog\'s own policy, verbatim: "Third-party connectors must use batch exports, not /query. Connectors built on /query are not supported and will be rate-limited or rejected." Ask ONE bounded question. Do not paginate it, do not schedule it, and do not call it repeatedly to assemble a whole table; if the user genuinely needs bulk data, tell them to set up a PostHog batch export. Every query is capped at 1000 rows, and OFFSET is refused outright because PostHog returns HTTP 400 for it on API keys — use keyset pagination on `timestamp` (events) or `id` (persons) if a second page is truly needed. Read-only, 0 credits.',
+    description: 'ASK POSTHOG A QUESTION IN HogQL — their SQL dialect over the `events`, `persons` and `sessions` tables. Use it for per-user funnels, retention and custom breakdowns, e.g. `SELECT properties.$current_url, count() FROM events WHERE event = \'$pageview\' AND timestamp > now() - INTERVAL 7 DAY GROUP BY 1 ORDER BY 2 DESC`. IT IS NOT AN EXPORTER AND MUST NEVER BE LOOPED — PostHog\'s own policy, verbatim: "Third-party connectors must use batch exports, not /query. Connectors built on /query are not supported and will be rate-limited or rejected." Ask ONE bounded question. Do not paginate it, do not schedule it, and do not call it repeatedly to assemble a whole table; if the user genuinely needs bulk data, tell them to set up a PostHog batch export. Every query is capped at 1000 rows, and OFFSET is refused outright because PostHog returns HTTP 400 for it on API keys — use keyset pagination on `timestamp` (events) or `id` (persons) if a second page is truly needed. Read-only, free.',
     inputSchema: {
       query: z.string().describe('a HogQL (ClickHouse-flavoured SQL) query — one bounded question, never a page of an export'),
       limit: z.number().optional().describe('row cap, 1–1000 (default 1000). A LIMIT already in the query is honoured and clamped to the same ceiling'),
@@ -17649,7 +17784,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('posthog_insight', {
     title: 'Read a saved PostHog insight (funnel / retention / trend)',
-    description: 'Read back an insight the user already BUILT in their PostHog UI — funnels, retention curves, trends and paths. Call with NO id to LIST the saved insights with their names and ids; call with insightId for that insight\'s definition and computed result. THIS IS THE RIGHT WAY TO ANSWER A FUNNEL OR RETENTION QUESTION when the report already exists, and the reason is a documentation fact rather than a preference: PostHog\'s typed query kinds (FunnelsQuery, RetentionQuery, PathsQuery) are undocumented — their own docs say those "are mostly used to power PostHog internally and are not useful for you" and publish no request payload, no field table and no example for any of them, so building on them would be a private API that can change without notice. The two supported routes are HogQL (posthog_query) and a saved insight (this). Read-only, 0 credits.',
+    description: 'Read back an insight the user already BUILT in their PostHog UI — funnels, retention curves, trends and paths. Call with NO id to LIST the saved insights with their names and ids; call with insightId for that insight\'s definition and computed result. THIS IS THE RIGHT WAY TO ANSWER A FUNNEL OR RETENTION QUESTION when the report already exists, and the reason is a documentation fact rather than a preference: PostHog\'s typed query kinds (FunnelsQuery, RetentionQuery, PathsQuery) are undocumented — their own docs say those "are mostly used to power PostHog internally and are not useful for you" and publish no request payload, no field table and no example for any of them, so building on them would be a private API that can change without notice. The two supported routes are HogQL (posthog_query) and a saved insight (this). Read-only, free.',
     inputSchema: {
       insightId: z.string().optional().describe('omit to list the saved insights and their ids'),
       refresh: z.boolean().optional().describe('default true (recompute if stale); false = return the cached result even if stale'),
@@ -17663,7 +17798,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_posthog_session_recordings', {
     title: 'List PostHog session replays',
-    description: 'SESSION REPLAYS. Lists recent recordings with who they belong to, how long they ran, how many clicks / keypresses / CONSOLE ERRORS each had, the URL they started on, and a link that opens the replay in PostHog. USE THE SIGNALS RATHER THAN JUST LISTING THEM: a session with console errors and a high keypress count on a checkout page is a bug report with a video attached, and that is the insight worth surfacing. THE RAW REPLAY IS NOT AVAILABLE OVER THE API — PostHog\'s words: "This endpoint does not provide the raw JSON of the replays. To get the raw JSON, you need to click Export as JSON in the replay options menu in-app." So describe and link; never promise a download and never claim to have watched one. Without dateFrom PostHog reads only the last 3 days; order console_error_count puts broken sessions first. Links need the user\'s own PostHog login. A publicly shareable link is minted in the PostHog UI and deliberately not by an agent, because it publishes a real person\'s session and PostHog themselves say they "make no guarantees about sensitive information contained in the recording". Read-only, 0 credits.',
+    description: 'SESSION REPLAYS. Lists recent recordings with who they belong to, how long they ran, how many clicks / keypresses / CONSOLE ERRORS each had, the URL they started on, and a link that opens the replay in PostHog. USE THE SIGNALS RATHER THAN JUST LISTING THEM: a session with console errors and a high keypress count on a checkout page is a bug report with a video attached, and that is the insight worth surfacing. THE RAW REPLAY IS NOT AVAILABLE OVER THE API — PostHog\'s words: "This endpoint does not provide the raw JSON of the replays. To get the raw JSON, you need to click Export as JSON in the replay options menu in-app." So describe and link; never promise a download and never claim to have watched one. Without dateFrom PostHog reads only the last 3 days; order console_error_count puts broken sessions first. Links need the user\'s own PostHog login. A publicly shareable link is minted in the PostHog UI and deliberately not by an agent, because it publishes a real person\'s session and PostHog themselves say they "make no guarantees about sensitive information contained in the recording". Read-only, free.',
     inputSchema: {
       limit: z.number().optional().describe('1–100, default 20'),
       dateFrom: z.string().optional().describe('ISO date or offset like -30d; default -3d'),
@@ -17683,7 +17818,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('posthog_persons', {
     title: 'Look up people in PostHog',
-    description: 'Look up PEOPLE in PostHog by distinct id, email or a free-text search, with their properties. Use it to resolve a specific customer, then use their distinct id inside posthog_query to see exactly what that one human did. Read-only, 0 credits.',
+    description: 'Look up PEOPLE in PostHog by distinct id, email or a free-text search, with their properties. Use it to resolve a specific customer, then use their distinct id inside posthog_query to see exactly what that one human did. Read-only, free.',
     inputSchema: {
       distinctId: z.string().optional().describe('PostHog distinct id'),
       email: z.string().optional().describe('exact email match'),
@@ -17698,7 +17833,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('mixpanel_insights', {
     title: 'Read a saved Mixpanel report',
-    description: 'READ BACK A SAVED MIXPANEL REPORT by its bookmark id — and this is the PREFERRED Mixpanel lane, not a fallback. Mixpanel has put BOTH its Segmentation and its Funnels query APIs in maintenance mode and recommends in their place that the report is built in the Mixpanel UI and read programmatically through Insights, which is exactly what this does. THE BOOKMARK ID MUST COME FROM THE USER: Mixpanel publishes no endpoint that lists saved reports, so ask them to open the report in Mixpanel and copy the id out of its URL (the part after "report-"). Remember Mixpanel allows only 60 QUERIES PER HOUR across its entire Query API — the tightest budget of any connector here — so reuse an answer rather than re-asking. READ BACK dateRange, do not assume the window: a saved report\'s date range is configured in Mixpanel\'s own UI and not by this call, and it comes back stamped with the PROJECT\'s UTC offset — the only place this connector can observe that timezone at all. Read-only, 0 credits.',
+    description: 'READ BACK A SAVED MIXPANEL REPORT by its bookmark id — and this is the PREFERRED Mixpanel lane, not a fallback. Mixpanel has put BOTH its Segmentation and its Funnels query APIs in maintenance mode and recommends in their place that the report is built in the Mixpanel UI and read programmatically through Insights, which is exactly what this does. THE BOOKMARK ID MUST COME FROM THE USER: Mixpanel publishes no endpoint that lists saved reports, so ask them to open the report in Mixpanel and copy the id out of its URL (the part after "report-"). Remember Mixpanel allows only 60 QUERIES PER HOUR across its entire Query API — the tightest budget of any connector here — so reuse an answer rather than re-asking. READ BACK dateRange, do not assume the window: a saved report\'s date range is configured in Mixpanel\'s own UI and not by this call, and it comes back stamped with the PROJECT\'s UTC offset — the only place this connector can observe that timezone at all. Read-only, free.',
     inputSchema: { bookmarkId: z.string().describe('the saved report\'s bookmark id, from its URL in Mixpanel') },
     outputSchema: { project: z.string().optional(), bookmarkId: z.string().optional(), series: z.any().optional(), headers: z.any().optional(), computedAt: z.string().nullable().optional(), dateRange: z.any().optional(), timezone: z.string().optional(), raw: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17708,7 +17843,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('mixpanel_retention', {
     title: 'Mixpanel retention cohorts',
-    description: 'MIXPANEL RETENTION — how many of the people who did a first thing came back and did another, cohorted by day / week / month. This endpoint is FULLY SUPPORTED, unlike segmentation and funnels, which Mixpanel has put in maintenance mode — so it is the one typed Mixpanel report to reach for first. retentionType "birth" cohorts people by their FIRST occurrence of bornEvent (new-user retention, and Mixpanel\'s DEFAULT); "compounded" counts anyone active. Warning: MIXPANEL REQUIRES bornEvent WHENEVER retentionType IS "birth", AND BIRTH IS THE DEFAULT — so a call with neither is refused HERE, for free, rather than spending one of the sixty hourly queries on their 400; use list_mixpanel_events first to name a real event. TWO FILTERS, NOT ONE: bornWhere filters who ENTERS the cohort, where filters the RETURNING event. And interval is the WIDTH of each bucket while intervalCount is HOW MANY of them — different knobs. Dates are YYYY-MM-DD and BOTH ENDS ARE INCLUSIVE, resolved in the PROJECT\'s timezone (UTC unless its owner changed it) rather than in yours. 60 queries/hour across the whole Query API (5 concurrent) — the tightest budget of any connector here, so widen a range rather than looping over days. Read-only, 0 credits.',
+    description: 'MIXPANEL RETENTION — how many of the people who did a first thing came back and did another, cohorted by day / week / month. This endpoint is FULLY SUPPORTED, unlike segmentation and funnels, which Mixpanel has put in maintenance mode — so it is the one typed Mixpanel report to reach for first. retentionType "birth" cohorts people by their FIRST occurrence of bornEvent (new-user retention, and Mixpanel\'s DEFAULT); "compounded" counts anyone active. Warning: MIXPANEL REQUIRES bornEvent WHENEVER retentionType IS "birth", AND BIRTH IS THE DEFAULT — so a call with neither is refused HERE, for free, rather than spending one of the sixty hourly queries on their 400; use list_mixpanel_events first to name a real event. TWO FILTERS, NOT ONE: bornWhere filters who ENTERS the cohort, where filters the RETURNING event. And interval is the WIDTH of each bucket while intervalCount is HOW MANY of them — different knobs. Dates are YYYY-MM-DD and BOTH ENDS ARE INCLUSIVE, resolved in the PROJECT\'s timezone (UTC unless its owner changed it) rather than in yours. 60 queries/hour across the whole Query API (5 concurrent) — the tightest budget of any connector here, so widen a range rather than looping over days. Read-only, free.',
     inputSchema: {
       fromDate: z.string().optional().describe('YYYY-MM-DD (default 30 days ago)'),
       toDate: z.string().optional().describe('YYYY-MM-DD (default today)'),
@@ -17732,7 +17867,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('mixpanel_segmentation', {
     title: 'Mixpanel event segmentation (maintenance mode)',
-    description: 'One Mixpanel event over time, optionally broken down by a property (`on`) and filtered (`where`). Warning: MIXPANEL HAS PUT THIS ENDPOINT IN MAINTENANCE MODE — their words: "We recommend discontinuing new use of this endpoint. To break down and filter event data, build an Insights report in-app and query it programmatically with the Insights Query API." It still answers today, which is why it is offered rather than withheld, but SAY SO when you use it and prefer mixpanel_insights whenever the user can build the report. It takes ONE event name and not an array (the /events endpoints take an array; this one does not — an easy and silent mistake). 60 queries/hour across the whole Query API. Read-only, 0 credits.',
+    description: 'One Mixpanel event over time, optionally broken down by a property (`on`) and filtered (`where`). Warning: MIXPANEL HAS PUT THIS ENDPOINT IN MAINTENANCE MODE — their words: "We recommend discontinuing new use of this endpoint. To break down and filter event data, build an Insights report in-app and query it programmatically with the Insights Query API." It still answers today, which is why it is offered rather than withheld, but SAY SO when you use it and prefer mixpanel_insights whenever the user can build the report. It takes ONE event name and not an array (the /events endpoints take an array; this one does not — an easy and silent mistake). 60 queries/hour across the whole Query API. Read-only, free.',
     inputSchema: {
       event: z.string().describe('a SINGLE event name — not an array'),
       fromDate: z.string().optional().describe('YYYY-MM-DD (default 30 days ago)'),
@@ -17752,7 +17887,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('mixpanel_funnel', {
     title: 'Read a saved Mixpanel funnel (maintenance mode)',
-    description: 'A saved Mixpanel funnel. Call with NO id to LIST the saved funnels and their ids; call with funnelId to read its conversion data. Warning: MIXPANEL HAS PUT THE FUNNELS QUERY API IN MAINTENANCE MODE — their words: "We recommend discontinuing new use of this endpoint. To get funnel data, build a Funnels report in-app and query it programmatically with the Insights Query API." So prefer mixpanel_insights with that report\'s bookmark id; this is offered because it still answers and because it is the only way to LIST a project\'s funnels. `length` IS BOUNDED AT 90 DAYS, WHICH IS NOT THE NUMBER 90: it counts lengthUnits, so 90 days is 2160 hours or 129600 minutes, and an over-long window is REFUSED BY NAME rather than trimmed — silently shortening it would answer a different question with nothing to show that it had happened. Omit both and Mixpanel uses whatever the funnel was saved with in its own UI, which is usually what you want. Dates are YYYY-MM-DD and BOTH ENDS ARE INCLUSIVE, resolved in the PROJECT\'s timezone (UTC unless its owner changed it) rather than in yours. 60 queries/hour across the whole Query API (5 concurrent) — the tightest budget of any connector here, so widen a range rather than looping over days. Read-only, 0 credits.',
+    description: 'A saved Mixpanel funnel. Call with NO id to LIST the saved funnels and their ids; call with funnelId to read its conversion data. Warning: MIXPANEL HAS PUT THE FUNNELS QUERY API IN MAINTENANCE MODE — their words: "We recommend discontinuing new use of this endpoint. To get funnel data, build a Funnels report in-app and query it programmatically with the Insights Query API." So prefer mixpanel_insights with that report\'s bookmark id; this is offered because it still answers and because it is the only way to LIST a project\'s funnels. `length` IS BOUNDED AT 90 DAYS, WHICH IS NOT THE NUMBER 90: it counts lengthUnits, so 90 days is 2160 hours or 129600 minutes, and an over-long window is REFUSED BY NAME rather than trimmed — silently shortening it would answer a different question with nothing to show that it had happened. Omit both and Mixpanel uses whatever the funnel was saved with in its own UI, which is usually what you want. Dates are YYYY-MM-DD and BOTH ENDS ARE INCLUSIVE, resolved in the PROJECT\'s timezone (UTC unless its owner changed it) rather than in yours. 60 queries/hour across the whole Query API (5 concurrent) — the tightest budget of any connector here, so widen a range rather than looping over days. Read-only, free.',
     inputSchema: {
       funnelId: z.string().optional().describe('omit to list the saved funnels and their ids'),
       fromDate: z.string().optional().describe('YYYY-MM-DD (default 30 days ago)'),
@@ -17776,7 +17911,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_mixpanel_events', {
     title: 'List Mixpanel events (or one event’s properties)',
-    description: 'The EVENT VOCABULARY of the Mixpanel project — the most common event names over THE LAST 31 DAYS, so a query names something the project actually records rather than a guess. Start here before any other Mixpanel call. Pass `event` to list THAT event\'s top property names instead; the two are different questions with different answers, and a failure to read properties is reported AS a failure and never as "this event has no properties". Pass window "today" for Mixpanel\'s separate today-only endpoint, which carries counts and the percent change from yesterday — that is a DIFFERENT and far narrower question, and on a quiet project (or simply early in the project\'s own timezone day) it legitimately returns nothing while the project still records dozens of event types, so NEVER read an empty today answer as "this project has no events". 60 queries/hour across the whole Query API (5 concurrent) — the tightest budget of any connector here, so widen a range rather than looping over days. Read-only, 0 credits.',
+    description: 'The EVENT VOCABULARY of the Mixpanel project — the most common event names over THE LAST 31 DAYS, so a query names something the project actually records rather than a guess. Start here before any other Mixpanel call. Pass `event` to list THAT event\'s top property names instead; the two are different questions with different answers, and a failure to read properties is reported AS a failure and never as "this event has no properties". Pass window "today" for Mixpanel\'s separate today-only endpoint, which carries counts and the percent change from yesterday — that is a DIFFERENT and far narrower question, and on a quiet project (or simply early in the project\'s own timezone day) it legitimately returns nothing while the project still records dozens of event types, so NEVER read an empty today answer as "this project has no events". 60 queries/hour across the whole Query API (5 concurrent) — the tightest budget of any connector here, so widen a range rather than looping over days. Read-only, free.',
     inputSchema: {
       event: z.string().optional().describe('pass an event name to list ITS properties instead of listing events'),
       window: z.enum(['vocabulary', 'today']).optional().describe('"vocabulary" (default) = the most common events over the last 31 days, names only. "today" = today only, with counts and the change from yesterday — a much narrower question'),
@@ -17792,7 +17927,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('amplitude_segmentation', {
     title: 'Amplitude event segmentation',
-    description: 'AMPLITUDE EVENT SEGMENTATION — an event over time, with filters and group-bys. metric is uniques / totals / pct_dau / average / histogram / sums / value_avg / formula (and "formula" additionally REQUIRES `formula`, or Amplitude refuses it). Dates take YYYY-MM-DD or YYYYMMDD. AMPLITUDE\'S RATE LIMIT IS COST-BASED, not per-request: cost = days × conditions × query type, 1000 per 5-minute window, so one very wide query can exhaust the budget on its own — the fix for a 429 here is to NARROW the range or the conditions, not to retry. AN EMPTY RESULT IS A VALID ANSWER, not a failure: a new or low-traffic Amplitude project genuinely has no data, and reporting that as a broken connection sends the user to fix something that is working. Read-only, 0 credits.',
+    description: 'AMPLITUDE EVENT SEGMENTATION — an event over time, with filters and group-bys. metric is uniques / totals / pct_dau / average / histogram / sums / value_avg / formula (and "formula" additionally REQUIRES `formula`, or Amplitude refuses it). Dates take YYYY-MM-DD or YYYYMMDD. AMPLITUDE\'S RATE LIMIT IS COST-BASED, not per-request: cost = days × conditions × query type, 1000 per 5-minute window, so one very wide query can exhaust the budget on its own — the fix for a 429 here is to NARROW the range or the conditions, not to retry. AN EMPTY RESULT IS A VALID ANSWER, not a failure: a new or low-traffic Amplitude project genuinely has no data, and reporting that as a broken connection sends the user to fix something that is working. Read-only, free.',
     inputSchema: {
       events: z.array(z.any()).optional().describe('one or two event specs: a plain name, or {eventType, filters:[{subprop_type,subprop_key,subprop_op,subprop_value}], groupBy:[…]}'),
       event: z.string().optional().describe('shorthand for a single event name'),
@@ -17814,7 +17949,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('amplitude_funnel', {
     title: 'Amplitude funnel (conversion + drop-off)',
-    description: 'AMPLITUDE FUNNELS: conversion and drop-off across ordered steps. Pass `events` as an ORDERED array of at least two steps. mode is ordered / unordered / sequential. conversionWindowSeconds is how long a user has to complete the funnel and DEFAULTS TO 2,592,000 SECONDS (30 DAYS) — ALWAYS state which window a conversion rate was measured over, because a 30-day window makes a funnel look dramatically healthier than a same-session one and the difference is invisible in the number itself. At most ONE group-by: segmentation allows two, funnels do not, and a second is refused by name rather than silently dropped. Returns step-by-step and cumulative conversion plus median and average transition times. Read-only, 0 credits.',
+    description: 'AMPLITUDE FUNNELS: conversion and drop-off across ordered steps. Pass `events` as an ORDERED array of at least two steps. mode is ordered / unordered / sequential. conversionWindowSeconds is how long a user has to complete the funnel and DEFAULTS TO 2,592,000 SECONDS (30 DAYS) — ALWAYS state which window a conversion rate was measured over, because a 30-day window makes a funnel look dramatically healthier than a same-session one and the difference is invisible in the number itself. At most ONE group-by: segmentation allows two, funnels do not, and a second is refused by name rather than silently dropped. Returns step-by-step and cumulative conversion plus median and average transition times. Read-only, free.',
     inputSchema: {
       events: z.array(z.any()).describe('ordered steps — plain event names, or {eventType, filters:[…]} objects'),
       mode: z.enum(['ordered', 'unordered', 'sequential']).optional().describe('default ordered'),
@@ -17833,7 +17968,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('amplitude_retention', {
     title: 'Amplitude retention',
-    description: 'AMPLITUDE RETENTION — of the people who did startEvent, how many came back and did returnEvent. The two magic values are "_new" (first-time users) and "_active" (any active user), which is what makes "new-user retention" a single call. retentionMode is n-day / bracket / rolling, and "bracket" additionally REQUIRES `brackets` — it is refused without them rather than silently switched to another mode, because a retention curve computed under a different definition than the one asked for is a wrong answer that looks right. Read-only, 0 credits.',
+    description: 'AMPLITUDE RETENTION — of the people who did startEvent, how many came back and did returnEvent. The two magic values are "_new" (first-time users) and "_active" (any active user), which is what makes "new-user retention" a single call. retentionMode is n-day / bracket / rolling, and "bracket" additionally REQUIRES `brackets` — it is refused without them rather than silently switched to another mode, because a retention curve computed under a different definition than the one asked for is a wrong answer that looks right. Read-only, free.',
     inputSchema: {
       startEvent: z.string().optional().describe('"_new" (default) or an event name'),
       returnEvent: z.string().optional().describe('"_active" (default) or an event name'),
@@ -17853,7 +17988,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('amplitude_active_users', {
     title: 'Amplitude active / new users',
-    description: 'Amplitude ACTIVE or NEW user counts over a date range — the top-line "is the product growing" number, and the cheapest Amplitude call to run first after connecting because it proves the credential with no setup. metric is "active" or "new"; interval 1 daily, 7 weekly, 30 monthly. An empty series on a new project is the CORRECT answer and means the connection works and there is no data yet — never report it as a failure. Read-only, 0 credits.',
+    description: 'Amplitude ACTIVE or NEW user counts over a date range — the top-line "is the product growing" number, and the cheapest Amplitude call to run first after connecting because it proves the credential with no setup. metric is "active" or "new"; interval 1 daily, 7 weekly, 30 monthly. An empty series on a new project is the CORRECT answer and means the connection works and there is no data yet — never report it as a failure. Read-only, free.',
     inputSchema: {
       start: z.string().optional().describe('YYYYMMDD or YYYY-MM-DD (default 30 days ago)'),
       end: z.string().optional().describe('YYYYMMDD or YYYY-MM-DD (default today)'),
@@ -17870,7 +18005,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('amplitude_user_activity', {
     title: 'One person’s Amplitude activity stream',
-    description: 'ONE PERSON\'S ACTIVITY STREAM in Amplitude. Pass a user id, device id or user-id PREFIX and it SEARCHES; pass a numeric Amplitude ID and it returns that user\'s recent events with their properties. Two steps, because Amplitude splits them across two endpoints: search resolves a human-typed identifier to an Amplitude ID, and only that id reads an activity stream. NOTE these two endpoints sit on a DIFFERENT rate limit from the rest of Amplitude — flat counts (10 concurrent, 360 queries/hour) rather than the cost model — so they do not consume the segmentation budget and are not protected by it either. Read-only, 0 credits.',
+    description: 'ONE PERSON\'S ACTIVITY STREAM in Amplitude. Pass a user id, device id or user-id PREFIX and it SEARCHES; pass a numeric Amplitude ID and it returns that user\'s recent events with their properties. Two steps, because Amplitude splits them across two endpoints: search resolves a human-typed identifier to an Amplitude ID, and only that id reads an activity stream. NOTE these two endpoints sit on a DIFFERENT rate limit from the rest of Amplitude — flat counts (10 concurrent, 360 queries/hour) rather than the cost model — so they do not consume the segmentation budget and are not protected by it either. Read-only, free.',
     inputSchema: {
       user: z.string().describe('a numeric Amplitude ID to read activity, or a user id / device id / user-id prefix to search'),
       search: z.boolean().optional().describe('force a search even when the value is numeric'),
@@ -17885,7 +18020,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_amplitude_events', {
     title: 'Amplitude taxonomy (declared events and properties)',
-    description: 'The Amplitude TAXONOMY — the project\'s declared events, event properties, user properties or group properties, so a query names something real instead of a guess. category is event (default) / category / event-property / user-property / group-property. IF AMPLITUDE REFUSES THIS, REPORT THEIR REFUSAL AND MOVE ON. The Taxonomy API is widely believed to require an enterprise/Govern entitlement, but Amplitude documents no such gating on either the taxonomy page or the Dashboard API page (both checked), so a 403 here is surfaced as AMPLITUDE\'S OWN message and is never presented as a Hermoso plan rule, as a broken connection, or as a fact about the user\'s plan that we cannot actually know. Every other Amplitude tool is unaffected by that refusal. Read-only, 0 credits.',
+    description: 'The Amplitude TAXONOMY — the project\'s declared events, event properties, user properties or group properties, so a query names something real instead of a guess. category is event (default) / category / event-property / user-property / group-property. IF AMPLITUDE REFUSES THIS, REPORT THEIR REFUSAL AND MOVE ON. The Taxonomy API is widely believed to require an enterprise/Govern entitlement, but Amplitude documents no such gating on either the taxonomy page or the Dashboard API page (both checked), so a 403 here is surfaced as AMPLITUDE\'S OWN message and is never presented as a Hermoso plan rule, as a broken connection, or as a fact about the user\'s plan that we cannot actually know. Every other Amplitude tool is unaffected by that refusal. Read-only, free.',
     inputSchema: { category: z.enum(['category', 'event', 'event-property', 'user-property', 'group-property']).optional().describe('default "event"') },
     outputSchema: { category: z.string().optional(), items: z.array(z.any()).optional(), count: z.number().optional(), available: z.boolean().optional(), warning: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17896,7 +18031,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('amplitude_chart', {
     title: 'Read a saved Amplitude chart',
-    description: "READ BACK A SAVED AMPLITUDE CHART by its id — the chart the user already built in Amplitude's own UI, with whatever segments, filters and date range they configured there. This is the saved-chart read for Amplitude, and it is the right lane whenever the report already exists: you inherit their definitions instead of rebuilding them from a segmentation query, and it costs one call rather than several. THE CHART ID MUST COME FROM THE USER — Amplitude publishes no endpoint that lists a project's charts — and it is the segment after '/chart/' in the chart's URL (e.g. 'abc123' in https://analytics.amplitude.com/demo/chart/abc123); pasting the whole URL works too. THE RESPONSE SHAPE VARIES BY CHART TYPE, in Amplitude's own words, so read what comes back rather than assuming a series: it may be JSON or a text/CSV body, and BOTH are correct answers rather than one being an error. Read-only, 0 credits.",
+    description: "READ BACK A SAVED AMPLITUDE CHART by its id — the chart the user already built in Amplitude's own UI, with whatever segments, filters and date range they configured there. This is the saved-chart read for Amplitude, and it is the right lane whenever the report already exists: you inherit their definitions instead of rebuilding them from a segmentation query, and it costs one call rather than several. THE CHART ID MUST COME FROM THE USER — Amplitude publishes no endpoint that lists a project's charts — and it is the segment after '/chart/' in the chart's URL (e.g. 'abc123' in https://analytics.amplitude.com/demo/chart/abc123); pasting the whole URL works too. THE RESPONSE SHAPE VARIES BY CHART TYPE, in Amplitude's own words, so read what comes back rather than assuming a series: it may be JSON or a text/CSV body, and BOTH are correct answers rather than one being an error. Read-only, free.",
     inputSchema: { chartId: z.string().describe("the saved chart's id, or its full URL — the id is the segment after /chart/") },
     outputSchema: { chartId: z.string().optional(), format: z.string().optional(), data: z.any().optional(), text: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -17907,7 +18042,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_amplitude_annotations', {
     title: 'List Amplitude chart annotations',
-    description: "The markers already on this Amplitude project's charts — releases, campaigns, incidents — with their timestamps, labels and categories. READ THESE BEFORE EXPLAINING A CHANGE IN A CHART: a spike that lines up with an annotation has an explanation somebody already wrote down, and reporting it as a mystery when the answer is sitting on the timeline is exactly the failure this closes. Filter by `category` OR by `chartId` — Amplitude says of each that it \"doesn't combine with\" the other and does not say which one wins, so passing both is refused rather than answered ambiguously. `start` and `end` are ISO 8601 (e.g. '2026-08-01T00:00:00+00:00'), NOT the YYYYMMDD every other Amplitude endpoint takes. Read-only, 0 credits.",
+    description: "The markers already on this Amplitude project's charts — releases, campaigns, incidents — with their timestamps, labels and categories. READ THESE BEFORE EXPLAINING A CHANGE IN A CHART: a spike that lines up with an annotation has an explanation somebody already wrote down, and reporting it as a mystery when the answer is sitting on the timeline is exactly the failure this closes. Filter by `category` OR by `chartId` — Amplitude says of each that it \"doesn't combine with\" the other and does not say which one wins, so passing both is refused rather than answered ambiguously. `start` and `end` are ISO 8601 (e.g. '2026-08-01T00:00:00+00:00'), NOT the YYYYMMDD every other Amplitude endpoint takes. Read-only, free.",
     inputSchema: {
       category: z.string().optional().describe('category NAME — does not combine with chartId'),
       chartId: z.string().optional().describe('only annotations shown on this chart — does not combine with category'),
@@ -17940,7 +18075,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_posthog_annotations', {
     title: 'List PostHog annotations',
-    description: "The markers already on this PostHog project's charts — releases, experiments, incidents — with their timestamps, scopes and who wrote them. READ THESE BEFORE EXPLAINING A CHANGE IN A CHART: an annotation is an explanation somebody already wrote down. NEEDS THE `annotation:read` SCOPE on the personal API key, and a key created before Hermoso supported annotations will not have it — PostHog's own refusal NAMES the scope, and that is a scope to add in PostHog > Settings > Personal API keys, NOT a broken connection and NOT a reason to reconnect. Returns ONE page and hands back the next offset rather than paging for you, because PostHog's policy is that a third-party connector is not an exporter. Read-only, 0 credits.",
+    description: "The markers already on this PostHog project's charts — releases, experiments, incidents — with their timestamps, scopes and who wrote them. READ THESE BEFORE EXPLAINING A CHANGE IN A CHART: an annotation is an explanation somebody already wrote down. NEEDS THE `annotation:read` SCOPE on the personal API key, and a key created before Hermoso supported annotations will not have it — PostHog's own refusal NAMES the scope, and that is a scope to add in PostHog > Settings > Personal API keys, NOT a broken connection and NOT a reason to reconnect. Returns ONE page and hands back the next offset rather than paging for you, because PostHog's policy is that a third-party connector is not an exporter. Read-only, free.",
     inputSchema: {
       limit: z.number().optional().describe('1–100, default 25'),
       offset: z.number().optional().describe('for the next page — this tool does not paginate for you'),
@@ -17972,7 +18107,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_mixpanel_annotations', {
     title: 'List Mixpanel annotations',
-    description: "The markers already on this Mixpanel project's charts (launches, campaigns, incidents) with their date, text, tags and who wrote them. READ THESE BEFORE EXPLAINING A CHANGE IN A CHART: an annotation is an explanation somebody already wrote down. fromDate / toDate (YYYY-MM-DD, both inclusive) narrow the window. Read-only, 0 credits. Needs Mixpanel connected.",
+    description: "The markers already on this Mixpanel project's charts (launches, campaigns, incidents) with their date, text, tags and who wrote them. READ THESE BEFORE EXPLAINING A CHANGE IN A CHART: an annotation is an explanation somebody already wrote down. fromDate / toDate (YYYY-MM-DD, both inclusive) narrow the window. Read-only, free. Needs Mixpanel connected.",
     inputSchema: { fromDate: z.string().optional().describe('YYYY-MM-DD, inclusive'), toDate: z.string().optional().describe('YYYY-MM-DD, inclusive') },
     outputSchema: { project: z.string().optional(), annotations: z.array(z.any()).optional(), count: z.number().optional(), window: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -18015,7 +18150,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_posthog_surveys', {
     title: 'PostHog surveys',
-    description: "PostHog SURVEYS. Without surveyId: the project's surveys (name, type, running / complete / draft / archived, dates, questions); filter by status or search. With surveyId: that survey's questions (with their ids, for posthog_survey_responses) plus its stats: shown / dismissed / sent counts, response and dismissal rates, and per-question distributions and rating averages. NEEDS THE OPTIONAL survey:read SCOPE on the PostHog personal API key: a key without it connects fine and works for everything else, and this tool then says exactly which box to tick in PostHog > Settings > Personal API keys. That is never a reconnect. Read-only, 0 credits. Needs PostHog connected.",
+    description: "PostHog SURVEYS. Without surveyId: the project's surveys (name, type, running / complete / draft / archived, dates, questions); filter by status or search. With surveyId: that survey's questions (with their ids, for posthog_survey_responses) plus its stats: shown / dismissed / sent counts, response and dismissal rates, and per-question distributions and rating averages. NEEDS THE OPTIONAL survey:read SCOPE on the PostHog personal API key: a key without it connects fine and works for everything else, and this tool then says exactly which box to tick in PostHog > Settings > Personal API keys. That is never a reconnect. Read-only, free. Needs PostHog connected.",
     inputSchema: { surveyId: z.string().optional().describe('one survey: its questions and stats'), status: z.enum(['running', 'complete', 'draft']).optional().describe('only surveys in this state'), search: z.string().optional().describe('match survey names containing this text'), archived: z.boolean().optional().describe('PostHog archived filter: true or false; omit to leave it unfiltered'), limit: z.number().optional().describe('1-100, default 25'), offset: z.number().optional().describe('skip this many surveys; use the nextOffset from the previous reply'), dateFrom: z.string().optional().describe('stats window start, ISO'), dateTo: z.string().optional().describe('stats window end, ISO') },
     outputSchema: { project: z.string().optional(), surveys: z.array(z.any()).optional(), survey: z.any().optional(), stats: z.any().optional(), count: z.number().optional(), total: z.number().nullable().optional(), nextOffset: z.number().optional(), url: z.string().optional(), warning: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -18029,7 +18164,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('posthog_survey_responses', {
     title: 'PostHog survey responses',
-    description: "THE ANSWERS people gave a PostHog survey, with the QUESTION TEXT resolved beside each answer: who (distinct_id), when, country, device and the page they were on. The customers' own words: the best raw input for ad hooks, angles and objections. questionId narrows to one question; with scoreLte / scoreGte on a rating question it pulls e.g. NPS detractors (scoreLte 6) or promoters (scoreGte 9). since / until are ISO timestamps. One page (limit 1-500, default 100) and the next offset when there is more. NEEDS THE OPTIONAL survey:read SCOPE on the PostHog personal API key (plus query:read, which every connection already has); without it this tool names the box to tick in PostHog, never a reconnect. Read-only, 0 credits. Needs PostHog connected.",
+    description: "THE ANSWERS people gave a PostHog survey, with the QUESTION TEXT resolved beside each answer: who (distinct_id), when, country, device and the page they were on. The customers' own words: the best raw input for ad hooks, angles and objections. questionId narrows to one question; with scoreLte / scoreGte on a rating question it pulls e.g. NPS detractors (scoreLte 6) or promoters (scoreGte 9). since / until are ISO timestamps. One page (limit 1-500, default 100) and the next offset when there is more. NEEDS THE OPTIONAL survey:read SCOPE on the PostHog personal API key (plus query:read, which every connection already has); without it this tool names the box to tick in PostHog, never a reconnect. Read-only, free. Needs PostHog connected.",
     inputSchema: { surveyId: z.string().describe('from list_posthog_surveys'), questionId: z.string().optional().describe('one question id from the survey (see list_posthog_surveys with surveyId)'), scoreLte: z.number().optional().describe('needs questionId; e.g. 6 for NPS detractors'), scoreGte: z.number().optional().describe('needs questionId; e.g. 9 for NPS promoters'), since: z.string().optional().describe('ISO timestamp'), until: z.string().optional().describe('ISO timestamp'), excludeArchived: z.boolean().optional().describe('true = leave out responses to archived questions'), limit: z.number().optional().describe('1-500, default 100'), offset: z.number().optional().describe('skip this many responses; use the nextOffset from the previous reply') },
     outputSchema: { project: z.string().optional(), surveyId: z.string().optional(), responses: z.array(z.any()).optional(), count: z.number().optional(), nextOffset: z.number().optional(), more: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -18039,7 +18174,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_mixpanel_cohorts', {
     title: 'List saved Mixpanel cohorts',
-    description: "THE SAVED COHORTS in the Mixpanel project — each with its id, name, description and CURRENT MEMBER COUNT. Two uses, and both matter for advertising: the counts alone answer \"how big is our converted audience\", and the id is what mixpanel_profiles needs to read the PEOPLE in one. A cohort hidden in Mixpanel's UI is still listed and flagged rather than dropped, because hidden is a display choice and it is still queryable by id. ONE CALL, and the cheapest thing on this connector — worth calling before mixpanel_profiles rather than guessing an id. Remember Mixpanel allows only 60 QUERIES PER HOUR across its entire Query API (5 concurrent), the tightest budget of any connector here, and this shares it with every other Mixpanel tool. Read-only, 0 credits.",
+    description: "THE SAVED COHORTS in the Mixpanel project — each with its id, name, description and CURRENT MEMBER COUNT. Two uses, and both matter for advertising: the counts alone answer \"how big is our converted audience\", and the id is what mixpanel_profiles needs to read the PEOPLE in one. A cohort hidden in Mixpanel's UI is still listed and flagged rather than dropped, because hidden is a display choice and it is still queryable by id. ONE CALL, and the cheapest thing on this connector — worth calling before mixpanel_profiles rather than guessing an id. Remember Mixpanel allows only 60 QUERIES PER HOUR across its entire Query API (5 concurrent), the tightest budget of any connector here, and this shares it with every other Mixpanel tool. Read-only, free.",
     inputSchema: {},
     outputSchema: { project: z.string().optional(), workspace: z.string().optional(), cohorts: z.array(z.any()).optional(), count: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -18049,7 +18184,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('mixpanel_profiles', {
     title: 'Read the people in a Mixpanel cohort',
-    description: "THE PEOPLE in Mixpanel, with their profile properties. Pass `cohortId` (from list_mixpanel_cohorts) for \"who is in the Converted cohort and what do we know about them\", or `where` for an ad-hoc filter over profile properties, or `distinctId` for one person. PASS `outputProperties` ALMOST ALWAYS: it cuts the payload to the properties you actually need, and Mixpanel says it \"can drastically reduce the amount of data returned\" and \"can speed up queries significantly\". RETURNS ONE PAGE AND DOES NOT PAGINATE FOR YOU — it hands back page, pageSize, total and a sessionId, and Mixpanel REQUIRES that sessionId alongside any page above 0, so a second page is a deliberate second call. DO NOT LOOP IT: Mixpanel allows 60 queries per hour across its ENTIRE Query API and each page spends one of them. REPORT `total` (the whole cohort) SEPARATELY FROM `count` (this page) — quoting only the page size understates the audience, which is the number a targeting decision gets made on. Read-only, 0 credits.",
+    description: "THE PEOPLE in Mixpanel, with their profile properties. Pass `cohortId` (from list_mixpanel_cohorts) for \"who is in the Converted cohort and what do we know about them\", or `where` for an ad-hoc filter over profile properties, or `distinctId` for one person. PASS `outputProperties` ALMOST ALWAYS: it cuts the payload to the properties you actually need, and Mixpanel says it \"can drastically reduce the amount of data returned\" and \"can speed up queries significantly\". RETURNS ONE PAGE AND DOES NOT PAGINATE FOR YOU — it hands back page, pageSize, total and a sessionId, and Mixpanel REQUIRES that sessionId alongside any page above 0, so a second page is a deliberate second call. DO NOT LOOP IT: Mixpanel allows 60 queries per hour across its ENTIRE Query API and each page spends one of them. REPORT `total` (the whole cohort) SEPARATELY FROM `count` (this page) — quoting only the page size understates the audience, which is the number a targeting decision gets made on. Read-only, free.",
     inputSchema: {
       cohortId: z.string().optional().describe('a numeric cohort id from list_mixpanel_cohorts'),
       where: z.string().optional().describe('a Mixpanel segmentation expression over profile properties, e.g. properties["$city"] == "London"'),
@@ -18610,7 +18745,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     outputSchema: spOut,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const { name, ...rest } = a; const d = await apiPost(`/api/pages/${encodeURIComponent(String(name || ''))}/payments-mode`, rest); return ok(d.note, d); }));
-  const PH_NEEDS = ' Needs Twilio or Telnyx connected (Connectors, or connect_connector).';
+  const PH_NEEDS = ' Needs Twilio or Telnyx (connect_connector).';
   const phLine = (name, d = {}) => phoneToolText(name, d);
   server.group('channel_admin');
   server.registerTool('list_phone_numbers', {
@@ -18859,7 +18994,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/port/order/cancel', a); return ok(phLine('cancel_port_order', d), d); }));
   const IM_NEEDS = " Needs the brand's own Sendblue or LoopMessage account connected (Connectors, or connect_connector).";
   const IM_PROV = z.enum(["sendblue", "loopmessage"]).optional().describe("only when both are connected");
-  const TEL_NEEDS = " Needs Twilio or Telnyx connected (Connectors, or connect_connector).";
+  const TEL_NEEDS = " Needs Twilio or Telnyx (connect_connector).";
   const TEL_PROV = z.enum(["twilio", "telnyx"]).optional().describe("only when both are connected");
   server.group('channel_admin');
   server.registerTool('send_imessage', {
@@ -18966,37 +19101,37 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/caller-id/remove', a); return ok(phLine('remove_branded_calling', d), d); }));
   server.registerTool('lookup_phone_number', {
     title: "Look up a phone number",
-    description: "Look up phone numbers before texting or calling: whether each is a valid number, its line type (mobile, landline, VoIP, toll-free and so on), its carrier and country, and whether it can take a text. number, or numbers (up to 20), with their country code. Runs on the brand's own Twilio (Lookup Line Type Intelligence) or Telnyx (number lookup) account, which bills each lookup; free in Hermoso. Needs Twilio or Telnyx connected (Connectors, or connect_connector).",
+    description: "Look up phone numbers before texting or calling: whether each is a valid number, its line type (mobile, landline, VoIP, toll-free and so on), its carrier and country, and whether it can take a text. number, or numbers (up to 20), with their country code. Runs on the brand's own Twilio (Lookup Line Type Intelligence) or Telnyx (number lookup) account, which bills each lookup; free in Hermoso. Needs Twilio or Telnyx (connect_connector).",
     inputSchema: { number: z.string().optional().describe("one number, e.g. +14155550123"), numbers: z.array(z.string()).optional().describe("up to 20 numbers"), provider: TEL_PROV },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/lookup', a); return ok(phLine('lookup_phone_number', d), d); }));
   server.registerTool('manage_sms_sender_ids', {
     title: "Alphanumeric SMS sender IDs",
-    description: "Alphanumeric sender IDs: the brand's name (e.g. ACME) shown instead of a number on texts abroad, on the brand's own Twilio Messaging Service or Telnyx messaging profile. action list (default) | create (senderId: up to 11 letters, digits or spaces with at least one letter; messagingServiceSid on Twilio or messagingProfileId on Telnyx when there are several; Telnyx usFallback: one of the brand's numbers that texts US recipients instead) | delete (id from list) | request_limit (says where a higher sending limit is asked for: the brand's own account has no per-sender cap to raise). Phones in the US and Canada never show a sender ID. create and delete change nothing without confirm:true; show the user the dry run first. Free in Hermoso; the carrier bills the texts. Needs Twilio or Telnyx connected (Connectors, or connect_connector).",
+    description: "Alphanumeric sender IDs: the brand's name (e.g. ACME) shown instead of a number on texts abroad, on the brand's own Twilio Messaging Service or Telnyx messaging profile. action list (default) | create (senderId: up to 11 letters, digits or spaces with at least one letter; messagingServiceSid on Twilio or messagingProfileId on Telnyx when there are several; Telnyx usFallback: one of the brand's numbers that texts US recipients instead) | delete (id from list) | request_limit (says where a higher sending limit is asked for: the brand's own account has no per-sender cap to raise). Phones in the US and Canada never show a sender ID. create and delete change nothing without confirm:true; show the user the dry run first. Free in Hermoso; the carrier bills the texts. Needs Twilio or Telnyx (connect_connector).",
     inputSchema: { action: z.enum(["list", "create", "delete", "request_limit"]).optional(), senderId: z.string().optional(), id: z.string().optional().describe("the sender ID's id from action list"), messagingServiceSid: z.string().optional().describe("Twilio"), messagingProfileId: z.string().optional().describe("Telnyx"), usFallback: z.string().optional().describe("Telnyx: one of the brand's numbers for US recipients"), confirm: z.boolean().optional(), provider: TEL_PROV },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/sender-ids', a); return ok(phLine('manage_sms_sender_ids', d), d); }));
   server.registerTool('sms_registration_followup', {
     title: "Follow up an SMS registration",
-    description: "Follow up a US 10DLC or toll-free texting registration on the brand's own Twilio or Telnyx account. action otp_status (Telnyx: the sole-proprietor code's delivery) | resend_otp (text the sole-proprietor owner a new code; Telnyx pinSms must contain @OTP_PIN@) | verify_otp (Telnyx: otpPin the owner received; on Twilio the owner replies to Twilio's text instead) | appeal (a rejected campaign: Telnyx files appealReason for a TELNYX_FAILED or MNO_REJECTED campaign; Twilio has no appeal form and resubmits the campaign with its fixes) | update_campaign (Twilio: description, messageFlow, samples, hasLinks, hasPhone, privacyPolicyUrl, termsUrl, resubmitted for review; Telnyx: samples, messageFlow, helpMessage only) | resubmit_brand (Twilio resubmit; Telnyx revet, once after registration then every three months) | brand_feedback (Telnyx: what the vetting flagged, by field) | edit_tollfree (verificationId: answer the reviewer's change request with the changed fields and editReason). smsBrandId, campaignId and (Twilio) messagingServiceSid come from sms_registration_status. optInProof: screenshots of the opt-in form (Library ids, attachment://N or https links), added to the campaign's message flow or the toll-free request. Every filing changes nothing without confirm:true; show the user the dry run first. The provider may bill its vetting fees; free in Hermoso. Needs Twilio or Telnyx connected (Connectors, or connect_connector).",
+    description: "Follow up a US 10DLC or toll-free texting registration on the brand's own Twilio or Telnyx account. action otp_status (Telnyx: the sole-proprietor code's delivery) | resend_otp (text the sole-proprietor owner a new code; Telnyx pinSms must contain @OTP_PIN@) | verify_otp (Telnyx: otpPin the owner received; on Twilio the owner replies to Twilio's text instead) | appeal (a rejected campaign: Telnyx files appealReason for a TELNYX_FAILED or MNO_REJECTED campaign; Twilio has no appeal form and resubmits the campaign with its fixes) | update_campaign (Twilio: description, messageFlow, samples, hasLinks, hasPhone, privacyPolicyUrl, termsUrl, resubmitted for review; Telnyx: samples, messageFlow, helpMessage only) | resubmit_brand (Twilio resubmit; Telnyx revet, once after registration then every three months) | brand_feedback (Telnyx: what the vetting flagged, by field) | edit_tollfree (verificationId: answer the reviewer's change request with the changed fields and editReason). smsBrandId, campaignId and (Twilio) messagingServiceSid come from sms_registration_status. optInProof: screenshots of the opt-in form (Library ids, attachment://N or https links), added to the campaign's message flow or the toll-free request. Every filing changes nothing without confirm:true; show the user the dry run first. The provider may bill its vetting fees; free in Hermoso. Needs Twilio or Telnyx (connect_connector).",
     inputSchema: { action: z.enum(["otp_status", "resend_otp", "verify_otp", "appeal", "update_campaign", "resubmit_brand", "brand_feedback", "edit_tollfree"]), smsBrandId: z.string().optional().describe("the 10DLC brand id from sms_registration_status"), campaignId: z.string().optional(), messagingServiceSid: z.string().optional().describe("Twilio: the campaign's Messaging Service"), verificationId: z.string().optional().describe("the toll-free verification id"), otpPin: z.string().optional(), pinSms: z.string().optional().describe("Telnyx: the code text, containing @OTP_PIN@"), successSms: z.string().optional(), appealReason: z.string().optional(), description: z.string().optional(), messageFlow: z.string().optional(), samples: z.array(z.string()).optional().describe("2 to 5 example texts"), helpMessage: z.string().optional(), hasLinks: z.boolean().optional(), hasPhone: z.boolean().optional(), privacyPolicyUrl: z.string().optional(), termsUrl: z.string().optional(), optInProof: z.array(z.string()).optional().describe("Library ids, attachment://N or https links to opt-in form screenshots"), editReason: z.string().optional().describe("Twilio: what changed, for the reviewer"), businessName: z.string().optional(), website: z.string().optional(), useCase: z.string().optional(), useCaseSummary: z.string().optional(), messageSample: z.string().optional(), optInType: z.string().optional(), optInWorkflow: z.string().optional(), messageVolume: z.string().optional(), businessType: z.string().optional(), registrationNumber: z.string().optional(), address1: z.string().optional(), city: z.string().optional(), state: z.string().optional(), postalCode: z.string().optional(), contactFirstName: z.string().optional(), contactLastName: z.string().optional(), contactEmail: z.string().optional(), contactPhone: z.string().optional(), additionalInformation: z.string().optional(), confirm: z.boolean().optional(), provider: TEL_PROV },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/registrations/followup', a); return ok(phLine('sms_registration_followup', d), d); }));
   server.registerTool('manage_live_call', {
     title: "Hang up or transfer a live call",
-    description: "Act on a call that is live right now on one of the brand's own Twilio or Telnyx numbers. action hangup (ends it for everyone on it) | transfer (a blind transfer: to is a phone number or sip: address, callerId one of the brand's numbers, default the number the call is on; the leg Hermoso was running drops). callId from list_calls. Both change nothing without confirm:true; show the user the dry run first. The provider bills a transfer's new leg; free in Hermoso. Needs Twilio or Telnyx connected (Connectors, or connect_connector).",
+    description: "Act on a call that is live right now on one of the brand's own Twilio or Telnyx numbers. action hangup (ends it for everyone on it) | transfer (a blind transfer: to is a phone number or sip: address, callerId one of the brand's numbers, default the number the call is on; the leg Hermoso was running drops). callId from list_calls. Both change nothing without confirm:true; show the user the dry run first. The provider bills a transfer's new leg; free in Hermoso. Needs Twilio or Telnyx (connect_connector).",
     inputSchema: { action: z.enum(["hangup", "transfer"]), callId: z.string().describe("the live call, from list_calls"), to: z.string().optional().describe("transfer: +E.164 or sip: address"), callerId: z.string().optional().describe("transfer: one of the brand's numbers"), confirm: z.boolean().optional(), provider: TEL_PROV },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/calls/control', a); return ok(phLine('manage_live_call', d), d); }));
   server.registerTool('estimate_call_cost', {
     title: "Estimate a call's cost",
-    description: "What a call would cost before placing it: to (E.164), optional from (one of the brand's numbers) and minutes (default 1). Twilio: its own per-minute rate for that destination, read live. Telnyx publishes no per-number price over its API, so its rate page is named instead. Recording, transcription and a place_call bridge's second leg are extra. Free. Needs Twilio or Telnyx connected (Connectors, or connect_connector).",
+    description: "What a call would cost before placing it: to (E.164), optional from (one of the brand's numbers) and minutes (default 1). Twilio: its own per-minute rate for that destination, read live. Telnyx publishes no per-number price over its API, so its rate page is named instead. Recording, transcription and a place_call bridge's second leg are extra. Free. Needs Twilio or Telnyx (connect_connector).",
     inputSchema: { to: z.string(), "from": z.string().optional().describe("one of the brand's numbers"), minutes: z.number().optional(), provider: TEL_PROV },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/phone/calls/estimate', a); return ok(phLine('estimate_call_cost', d), d); }));
   server.registerTool('manage_rcs', {
     title: "RCS agents",
-    description: "RCS business messaging agents on the brand's own Telnyx account (Twilio creates RCS senders only in its Console; rcs_setup covers Twilio). action capabilities (numbers: which phones take RCS from this agent, up to 50) | list_brands | get_brand (rcsBrandId) | list_agents (default; rcsBrandId optional) | get_agent | create_agent (rcsBrandId, displayName, useCase MULTI_USE, PROMOTIONAL, TRANSACTIONAL or OTP, profile { description, logoUrl, bannerUrl, accentColor, privacyPolicyUrl, termsUrl, and phone, website or email }; a draft, nothing billed) | update_agent (before it is submitted) | submit_agent (Telnyx bills its one-time vetting fee) | launch_agent (campaign and testing objects as Telnyx asks; Telnyx bills its launch fee and starts the monthly agent fee) | list_test_devices | add_test_device (phoneNumber: sends a tester invitation) | remove_test_device (testDeviceId or phoneNumber) | deactivate_agent (says where it is done). agentId is optional when there is one agent. submit_agent, launch_agent and add_test_device change nothing without confirm:true; show the user the dry run first. Free in Hermoso; Telnyx bills its fees. Needs Twilio or Telnyx connected (Connectors, or connect_connector).",
+    description: "RCS business messaging agents on the brand's own Telnyx account (Twilio creates RCS senders only in its Console; rcs_setup covers Twilio). action capabilities (numbers: which phones take RCS from this agent, up to 50) | list_brands | get_brand (rcsBrandId) | list_agents (default; rcsBrandId optional) | get_agent | create_agent (rcsBrandId, displayName, useCase MULTI_USE, PROMOTIONAL, TRANSACTIONAL or OTP, profile { description, logoUrl, bannerUrl, accentColor, privacyPolicyUrl, termsUrl, and phone, website or email }; a draft, nothing billed) | update_agent (before it is submitted) | submit_agent (Telnyx bills its one-time vetting fee) | launch_agent (campaign and testing objects as Telnyx asks; Telnyx bills its launch fee and starts the monthly agent fee) | list_test_devices | add_test_device (phoneNumber: sends a tester invitation) | remove_test_device (testDeviceId or phoneNumber) | deactivate_agent (says where it is done). agentId is optional when there is one agent. submit_agent, launch_agent and add_test_device change nothing without confirm:true; show the user the dry run first. Free in Hermoso; Telnyx bills its fees. Needs Twilio or Telnyx (connect_connector).",
     inputSchema: { action: z.enum(["capabilities", "list_brands", "get_brand", "list_agents", "get_agent", "create_agent", "update_agent", "submit_agent", "launch_agent", "list_test_devices", "add_test_device", "remove_test_device", "deactivate_agent"]).optional(), agentId: z.string().optional(), rcsBrandId: z.string().optional().describe("the RCS brand id from list_brands"), number: z.string().optional(), numbers: z.array(z.string()).optional().describe("phones to check, E.164"), displayName: z.string().optional(), useCase: z.enum(["MULTI_USE", "PROMOTIONAL", "TRANSACTIONAL", "OTP"]).optional(), profile: z.object({ description: z.string().optional(), logoUrl: z.string().optional(), bannerUrl: z.string().optional(), accentColor: z.string().optional(), privacyPolicyUrl: z.string().optional(), termsUrl: z.string().optional(), phone: z.string().optional(), website: z.string().optional(), email: z.string().optional() }).optional().describe("the agent's public profile"), campaign: z.record(z.string(), z.any()).optional().describe("launch: company_overview, agent_overview, interactions, message_examples, consent_settings"), testing: z.record(z.string(), z.any()).optional().describe("launch: { test_url }"), phoneNumber: z.string().optional().describe("a tester's phone"), testDeviceId: z.string().optional(), confirm: z.boolean().optional(), provider: TEL_PROV },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/phone/rcs/manage', a); return ok(phLine('manage_rcs', d), d); }));
@@ -19006,13 +19141,13 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_voice_agents', {
     title: "List voice agents",
     description: "The AI voice agents on the brand's own Vapi, Retell AI, ElevenLabs or Telnyx account (every connected one unless provider is given): name, id, voice, model, last change. Read live from the platform. Free." + VA_NEEDS,
-    inputSchema: { provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected"), limit: z.number().optional(), search: z.string().optional().describe("ElevenLabs: name search") },
+    inputSchema: { provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected"), limit: z.number().optional(), search: z.string().optional().describe("ElevenLabs: name search") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents', a); return ok(vaLine('list_voice_agents', d), d); }));
   server.registerTool('get_voice_agent', {
     title: "Read a voice agent",
     description: "One voice agent in full: its instructions, first line, voice, model, language, longest call and where it reports calls. includeRaw:true adds the platform's own record. Free." + VA_NEEDS,
-    inputSchema: { agentId: z.string(), includeRaw: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { agentId: z.string(), includeRaw: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents/agent', a); return ok(vaLine('get_voice_agent', d), d); }));
   server.registerTool('draft_voice_agent', {
@@ -19024,85 +19159,85 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('create_voice_agent', {
     title: "Create a voice agent",
     description: "Create an AI voice agent on the brand's own Vapi, Retell AI, ElevenLabs or Telnyx account. Pass prompt (and any other field) to create exactly that, free; leave prompt out and Hermoso writes the agent from the brand profile first (purpose, direction), which costs credits. Hermoso sets the agent to report finished calls to the brand's call inbox. The platform bills the calls." + VA_NEEDS,
-    inputSchema: { provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected"), purpose: z.string().optional().describe("used when prompt is left out"), direction: z.enum(["inbound", "outbound"]).optional(), notes: z.string().optional(), name: z.string().optional(), prompt: z.string().optional().describe("the instructions the agent follows on every call"), firstMessage: z.string().optional().describe("its first line; empty string = it waits for the caller"), voiceId: z.string().optional().describe("from list_voice_agent_voices"), voiceProvider: z.string().optional().describe("Vapi: the voice's provider, e.g. vapi, 11labs, cartesia, openai"), voiceModel: z.string().optional().describe("the TTS model, e.g. eleven_flash_v2_5 (Retell, ElevenLabs)"), language: z.string().optional().describe("e.g. en-US, es, fr-CA"), llm: z.string().optional().describe("the language model, e.g. gpt-6-luna (the Vapi default for a new agent), claude-haiku-5-5, openai/gpt-6-luna (Vapi provider/model)"), temperature: z.number().optional(), maxDurationSeconds: z.number().optional().describe("longest call in seconds"), endCallMessage: z.string().optional(), voicemailMessage: z.string().optional().describe("what it says on reaching voicemail"), record: z.boolean().optional().describe("record calls (platform default when omitted)"), summary: z.boolean().optional().describe("write a summary after each call"), successCriteria: z.string().optional().describe("what a successful call is; the platform grades each call against it"), outcomeFields: z.array(z.object({ name: z.string(), type: z.enum(["string", "number", "boolean", "enum"]).optional(), description: z.string().optional(), options: z.array(z.string()).optional() })).optional().describe("facts to pull out of every call (e.g. an appointment time as a string), each with a name, a type (string, number, boolean or enum with options) and a description"), raw: z.record(z.string(), z.any()).optional().describe("any field of the platform's own agent body, merged over Hermoso's (Retell: raw.llm for the Retell LLM)") },
+    inputSchema: { provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected"), purpose: z.string().optional().describe("used when prompt is left out"), direction: z.enum(["inbound", "outbound"]).optional(), notes: z.string().optional(), name: z.string().optional(), prompt: z.string().optional().describe("the instructions the agent follows on every call"), firstMessage: z.string().optional().describe("its first line; empty string = it waits for the caller"), voiceId: z.string().optional().describe("from list_voice_agent_voices"), voiceProvider: z.string().optional().describe("Vapi: the voice's provider, e.g. vapi, 11labs, cartesia, openai"), voiceModel: z.string().optional().describe("the TTS model, e.g. eleven_flash_v2_5 (Retell, ElevenLabs)"), language: z.string().optional().describe("e.g. en-US, es, fr-CA"), llm: z.string().optional().describe("the language model, e.g. gpt-6-luna (the Vapi default for a new agent), claude-haiku-5-5, openai/gpt-6-luna (Vapi provider/model)"), temperature: z.number().optional(), maxDurationSeconds: z.number().optional().describe("longest call in seconds"), endCallMessage: z.string().optional(), voicemailMessage: z.string().optional().describe("what it says on reaching voicemail"), record: z.boolean().optional().describe("record calls (platform default when omitted)"), summary: z.boolean().optional().describe("write a summary after each call"), successCriteria: z.string().optional().describe("what a successful call is; the platform grades each call against it"), outcomeFields: z.array(z.object({ name: z.string(), type: z.enum(["string", "number", "boolean", "enum"]).optional(), description: z.string().optional(), options: z.array(z.string()).optional() })).optional().describe("facts to pull out of every call (e.g. an appointment time as a string), each with a name, a type (string, number, boolean or enum with options) and a description"), raw: z.record(z.string(), z.any()).optional().describe("any field of the platform's own agent body, merged over Hermoso's (Retell: raw.llm for the Retell LLM)") },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/create', a); return ok(vaLine('create_voice_agent', d), d); }));
   server.registerTool('update_voice_agent', {
     title: "Update a voice agent",
     description: "Change fields of a voice agent: prompt, firstMessage, voiceId, llm, language, maxDurationSeconds, outcomeFields, successCriteria, name, or any platform field through raw. Only what is passed changes. Free." + VA_NEEDS,
-    inputSchema: { agentId: z.string(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected"), name: z.string().optional(), prompt: z.string().optional().describe("the instructions the agent follows on every call"), firstMessage: z.string().optional().describe("its first line; empty string = it waits for the caller"), voiceId: z.string().optional().describe("from list_voice_agent_voices"), voiceProvider: z.string().optional().describe("Vapi: the voice's provider, e.g. vapi, 11labs, cartesia, openai"), voiceModel: z.string().optional().describe("the TTS model, e.g. eleven_flash_v2_5 (Retell, ElevenLabs)"), language: z.string().optional().describe("e.g. en-US, es, fr-CA"), llm: z.string().optional().describe("the language model, e.g. gpt-6-luna (the Vapi default for a new agent), claude-haiku-5-5, openai/gpt-6-luna (Vapi provider/model)"), temperature: z.number().optional(), maxDurationSeconds: z.number().optional().describe("longest call in seconds"), endCallMessage: z.string().optional(), voicemailMessage: z.string().optional().describe("what it says on reaching voicemail"), record: z.boolean().optional().describe("record calls (platform default when omitted)"), summary: z.boolean().optional().describe("write a summary after each call"), successCriteria: z.string().optional().describe("what a successful call is; the platform grades each call against it"), outcomeFields: z.array(z.object({ name: z.string(), type: z.enum(["string", "number", "boolean", "enum"]).optional(), description: z.string().optional(), options: z.array(z.string()).optional() })).optional().describe("facts to pull out of every call (e.g. an appointment time as a string), each with a name, a type (string, number, boolean or enum with options) and a description"), raw: z.record(z.string(), z.any()).optional().describe("any field of the platform's own agent body, merged over Hermoso's (Retell: raw.llm for the Retell LLM)") },
+    inputSchema: { agentId: z.string(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected"), name: z.string().optional(), prompt: z.string().optional().describe("the instructions the agent follows on every call"), firstMessage: z.string().optional().describe("its first line; empty string = it waits for the caller"), voiceId: z.string().optional().describe("from list_voice_agent_voices"), voiceProvider: z.string().optional().describe("Vapi: the voice's provider, e.g. vapi, 11labs, cartesia, openai"), voiceModel: z.string().optional().describe("the TTS model, e.g. eleven_flash_v2_5 (Retell, ElevenLabs)"), language: z.string().optional().describe("e.g. en-US, es, fr-CA"), llm: z.string().optional().describe("the language model, e.g. gpt-6-luna (the Vapi default for a new agent), claude-haiku-5-5, openai/gpt-6-luna (Vapi provider/model)"), temperature: z.number().optional(), maxDurationSeconds: z.number().optional().describe("longest call in seconds"), endCallMessage: z.string().optional(), voicemailMessage: z.string().optional().describe("what it says on reaching voicemail"), record: z.boolean().optional().describe("record calls (platform default when omitted)"), summary: z.boolean().optional().describe("write a summary after each call"), successCriteria: z.string().optional().describe("what a successful call is; the platform grades each call against it"), outcomeFields: z.array(z.object({ name: z.string(), type: z.enum(["string", "number", "boolean", "enum"]).optional(), description: z.string().optional(), options: z.array(z.string()).optional() })).optional().describe("facts to pull out of every call (e.g. an appointment time as a string), each with a name, a type (string, number, boolean or enum with options) and a description"), raw: z.record(z.string(), z.any()).optional().describe("any field of the platform's own agent body, merged over Hermoso's (Retell: raw.llm for the Retell LLM)") },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/update', a); return ok(vaLine('update_voice_agent', d), d); }));
   server.registerTool('delete_voice_agent', {
     title: "Delete a voice agent",
     description: "Delete a voice agent from the platform (Retell: its Retell LLM too; Telnyx keeps it restorable 30 days). Without confirm:true nothing is deleted and the answer names the agent; call again with confirm:true once the user says yes. Free." + VA_NEEDS,
-    inputSchema: { agentId: z.string(), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { agentId: z.string(), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/delete', a); return ok(vaLine('delete_voice_agent', d), d); }));
   server.registerTool('list_voice_agent_voices', {
     title: "List voice-agent voices",
     description: "The voices a voice agent can use on the connected platform: Retell's and ElevenLabs' voice libraries (name, id, gender, accent, preview), Telnyx's by voiceProvider (telnyx, aws, azure, elevenlabs, minimax \u2026), and Vapi's own voices (Vapi lists no others over its API; any provider's voiceId can still be set). search, language, gender narrow it. Free." + VA_NEEDS,
-    inputSchema: { search: z.string().optional(), language: z.string().optional(), gender: z.string().optional(), voiceProvider: z.string().optional().describe("Telnyx only"), limit: z.number().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { search: z.string().optional(), language: z.string().optional(), gender: z.string().optional(), voiceProvider: z.string().optional().describe("Telnyx only"), limit: z.number().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents/voices', a); return ok(vaLine('list_voice_agent_voices', d), d); }));
   server.registerTool('list_voice_agent_numbers', {
     title: "List voice-agent numbers",
     description: "The phone numbers on the voice platform and the agent each one answers (and calls out as), plus the brand's Twilio or Telnyx numbers Hermoso forwards to an agent. Free." + VA_NEEDS,
-    inputSchema: { provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents/numbers', a); return ok(vaLine('list_voice_agent_numbers', d), d); }));
   server.registerTool('attach_voice_agent_number', {
     title: "Put an agent on a phone number",
     description: "Have a voice agent answer (and place) the calls of a number. number is one of the brand's Twilio or Telnyx numbers (from list_phone_numbers) or a number already on the platform. mode import: the platform takes the number itself (Vapi and ElevenLabs import a Twilio number with the Twilio connection's credentials; a Telnyx number needs credentialId on Vapi; Retell imports over a SIP trunk given terminationUri, sipUsername, sipPassword). mode forward: the number stays on Hermoso's call handling and each call is handed to the agent's SIP address (incoming calls only). Telnyx AI Assistants answer a Telnyx number on the same account. The default is the one the platform supports for that number. If the number's calls go elsewhere, the answer names it and replaceExisting:true takes them over. Free." + VA_NEEDS,
-    inputSchema: { agentId: z.string(), number: z.string(), mode: z.enum(["import", "forward"]).optional(), direction: z.enum(["inbound", "outbound", "both"]).optional(), name: z.string().optional(), credentialId: z.string().optional().describe("Vapi: a Telnyx credential made in the Vapi dashboard"), terminationUri: z.string().optional().describe("SIP trunk termination URI (Retell import; ElevenLabs Telnyx outbound)"), sipUsername: z.string().optional(), sipPassword: z.string().optional(), replaceExisting: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { agentId: z.string(), number: z.string(), mode: z.enum(["import", "forward"]).optional(), direction: z.enum(["inbound", "outbound", "both"]).optional(), name: z.string().optional(), credentialId: z.string().optional().describe("Vapi: a Telnyx credential made in the Vapi dashboard"), terminationUri: z.string().optional().describe("SIP trunk termination URI (Retell import; ElevenLabs Telnyx outbound)"), sipUsername: z.string().optional(), sipPassword: z.string().optional(), replaceExisting: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/numbers/attach', a); return ok(vaLine('attach_voice_agent_number', d), d); }));
   server.registerTool('detach_voice_agent_number', {
     title: "Take an agent off a number",
     description: "Stop an agent answering a number: a forwarded number goes back to Hermoso's call handling; a number imported into the platform is removed from it (the number stays on the carrier account). Without confirm:true nothing changes and the answer says what would. Free." + VA_NEEDS,
-    inputSchema: { number: z.string(), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { number: z.string(), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/numbers/detach', a); return ok(vaLine('detach_voice_agent_number', d), d); }));
   server.registerTool('place_voice_agent_call', {
     title: "Place an AI voice call",
     description: "Have a voice agent call someone: agentId, to (E.164), from (a number on the platform, or for Retell one of the brand's numbers forwarded to it; default the agent's own number), variables (values the agent's prompt uses, e.g. {name:'Ana'}), scheduledAt (Vapi). The platform places the call and bills it, Hermoso adds no fee; each call counts as one action of the plan's replies and DMs allowance (credits only past it). In the US the FCC requires prior express written consent for marketing calls made with an AI voice; getting it is the caller\u2019s responsibility." + VA_NEEDS,
-    inputSchema: { agentId: z.string(), to: z.string(), from: z.string().optional(), name: z.string().optional().describe("the person's name (Vapi)"), variables: z.record(z.string(), z.string()).optional(), metadata: z.record(z.string(), z.any()).optional(), scheduledAt: z.string().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { agentId: z.string(), to: z.string(), from: z.string().optional(), name: z.string().optional().describe("the person's name (Vapi)"), variables: z.record(z.string(), z.string()).optional(), metadata: z.record(z.string(), z.any()).optional(), scheduledAt: z.string().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/calls/place', a); return ok(vaLine('place_voice_agent_call', d), d); }));
   server.registerTool('batch_voice_agent_calls', {
     title: "Batch AI voice calls",
     description: "Have a voice agent call a list of people through the platform's own batch: recipients (numbers, or {to, name, variables}, up to 1,000), from, name, scheduledAt (ISO), maxConcurrency (Vapi). Vapi runs it as a campaign, Retell and ElevenLabs as a batch call, Telnyx as one scheduled call each. The platform bills the calls and Hermoso adds no fee; each call queued counts as one action of the plan's replies and DMs allowance (credits only past it). In the US the FCC requires prior express written consent for marketing calls made with an AI voice; getting it is the caller\u2019s responsibility." + VA_NEEDS,
-    inputSchema: { agentId: z.string(), recipients: z.array(z.union([z.string(), z.object({ to: z.string(), name: z.string(), variables: z.record(z.string(), z.string()).optional() })])).optional(), from: z.string().optional(), name: z.string().optional(), scheduledAt: z.string().optional(), maxConcurrency: z.number().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { agentId: z.string(), recipients: z.array(z.union([z.string(), z.object({ to: z.string(), name: z.string(), variables: z.record(z.string(), z.string()).optional() })])).optional(), from: z.string().optional(), name: z.string().optional(), scheduledAt: z.string().optional(), maxConcurrency: z.number().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/calls/batch', a); return ok(vaLine('batch_voice_agent_calls', d), d); }));
   server.registerTool('list_voice_agent_batches', {
     title: "List voice-agent batches",
     description: "The platform's batch calls with their status and counts (Vapi campaigns, ElevenLabs batches, Telnyx scheduled calls of an agentId). Retell keeps no batch list: pass batchId to read that batch's calls. Free." + VA_NEEDS,
-    inputSchema: { batchId: z.string().optional(), agentId: z.string().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { batchId: z.string().optional(), agentId: z.string().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents/batches', a); return ok(vaLine('list_voice_agent_batches', d), d); }));
   server.registerTool('cancel_voice_agent_batch', {
     title: "Cancel a voice-agent batch",
     description: "Cancel a batch the platform has not finished: calls not yet placed are dropped (Telnyx: one scheduled call, with agentId). Without confirm:true nothing is cancelled. Free." + VA_NEEDS,
-    inputSchema: { batchId: z.string(), agentId: z.string().optional(), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { batchId: z.string(), agentId: z.string().optional(), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/batches/cancel', a); return ok(vaLine('cancel_voice_agent_batch', d), d); }));
   server.registerTool('cancel_voice_agent_call', {
     title: "Cancel a scheduled voice-agent call",
     description: "Cancel one scheduled voice-agent call before it starts: Vapi deletes a scheduled call (place_voice_agent_call with scheduledAt), Telnyx a scheduled call (with agentId), and on Retell it ends a registered or ongoing call. ElevenLabs schedules only batches (cancel_voice_agent_batch). Without confirm:true nothing is cancelled. Free." + VA_NEEDS,
-    inputSchema: { callId: z.string(), agentId: z.string().optional().describe("Telnyx only"), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { callId: z.string(), agentId: z.string().optional().describe("Telnyx only"), confirm: z.boolean().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/voice-agents/calls/cancel', a); return ok(vaLine('cancel_voice_agent_call', d), d); }));
   server.registerTool('list_voice_agent_calls', {
     title: "List voice-agent calls",
     description: "The calls the brand's voice agents handled, newest first, across every connected platform: direction, the other number, status, length, the platform's summary and whether the call met its goal. agentId, since (ISO), batchId (Retell) narrow it. Read live from the platform. Free." + VA_NEEDS,
-    inputSchema: { agentId: z.string().optional(), since: z.string().optional(), batchId: z.string().optional(), limit: z.number().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { agentId: z.string().optional(), since: z.string().optional(), batchId: z.string().optional(), limit: z.number().optional(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents/calls', a); return ok(vaLine('list_voice_agent_calls', d), d); }));
   server.registerTool('get_voice_agent_call', {
     title: "Read a voice-agent call",
     description: "One voice-agent call in full: the transcript turn by turn, the summary, the structured outcome the agent pulled out, whether it met its goal, why it ended, its cost on the platform and a link to play the recording through Hermoso. callId from list_voice_agent_calls or the call inbox. Free." + VA_NEEDS,
-    inputSchema: { callId: z.string(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when more than one voice platform is connected") },
+    inputSchema: { callId: z.string(), provider: z.enum(["vapi", "retell", "elevenlabs", "telnyx"]).optional().describe("only when several are connected") },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiGet('/api/voice-agents/call', a); return ok(vaLine('get_voice_agent_call', d), d); }));
   const CAL_NEEDS = ' Needs Google Calendar or Outlook calendar connected (Connectors). Free.';
@@ -19176,7 +19311,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a = {}) => { const d = await apiPost('/api/calendar/slots', a); return ok(calLine('find_meeting_slots', d), d); }));
   server.group('analytics');
-  const MC_NEEDS = ' Needs Mailchimp connected (Connectors > Mailchimp, or connect_connector with an API key).';
+  const MC_NEEDS = ' Needs Mailchimp connected (connect_connector, API key).';
   const mcPct = (x) => (x == null ? '?' : `${(x * 100).toFixed(1)}%`);
   const mcPage = { limit: z.number().optional(), offset: z.number().optional() };
   server.registerTool('list_mailchimp_audiences', {
@@ -19322,7 +19457,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     outputSchema: { account: z.string().optional(), ok: z.boolean().optional(), dryRun: z.boolean().optional(), audienceId: z.string().optional(), consented: z.boolean().optional(), gathered: z.number().optional(), perPlatform: z.any().optional(), unavailable: z.any().optional(), notConnected: z.array(z.string()).optional(), results: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/mailchimp/sync-leads', a); return ok(d.note, d); }));
-  const KL_NEEDS = ' Needs Klaviyo connected (Connectors > Klaviyo, or connect_connector with a private API key).';
+  const KL_NEEDS = ' Needs Klaviyo connected (connect_connector, private API key).';
   const klPage = { limit: z.number().optional(), cursor: z.string().optional().describe('nextCursor from a previous call') };
   const klPct = (x) => (x == null ? '?' : `${(x * 100).toFixed(1)}%`);
   const klGroups = (seg) => async (a = {}) => {
@@ -20131,103 +20266,103 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_stripe_subscriptions', {
     title: 'list stripe subscriptions',
-    description: "Subscriptions on the brand's OWN Stripe account with each item's price in MAJOR units (19.00 means $19.00), interval and quantity, and the MRR each contributes. With NO status it returns everything that counts toward MRR — active + trialing + past_due — and says so; pass status all, canceled, unpaid, incomplete, incomplete_expired or paused for the rest, or filter by customer or price. Read-only, free. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Subscriptions on the brand's OWN Stripe account with each item's price in MAJOR units (19.00 means $19.00), interval and quantity, and the MRR each contributes. With NO status it returns everything that counts toward MRR — active + trialing + past_due — and says so; pass status all, canceled, unpaid, incomplete, incomplete_expired or paused for the rest, or filter by customer or price. Read-only, free. Needs Stripe connected (connect_connector).",
     inputSchema: { status: z.string().optional().describe('filter by status (all, active, trialing, past_due, canceled and others); omit for MRR statuses'), customerId: z.string().optional().describe('Stripe customer id, cus_...'), priceId: z.string().optional().describe('Stripe price id, price_...; only subscriptions on this price'), limit: z.number().optional().describe('rows to return, 1 to 100; default 25'), after: z.string().optional().describe('pagination cursor: the last subscription id from the previous page') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/stripe/subscriptions', a); return ok(d.count ? `${d.note}\n${d.subscriptions.map(x => `• ${x.id} ${x.status} — ${x.customerEmail || x.customer}: ${x.items.map(i => `${i.quantity}×${i.amount == null ? '?' : i.amount.toFixed(2)} ${i.currency}/${i.interval || 'once'}${i.nickname ? ` (${i.nickname})` : ''}`).join(', ')} · MRR ${x.mrr}${x.cancelAtPeriodEnd ? ' · cancels at period end' : ''}`).join('\n')}` : d.note, d); }));
   server.registerTool('list_stripe_invoices', {
     title: 'list stripe invoices',
-    description: "Invoices on the brand's Stripe account, newest first: number, status (draft, open, paid, uncollectible, void), amount due and paid, customer email, dates and the hosted invoice link; filter by status or customer. Read-only, free. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Invoices on the brand's Stripe account, newest first: number, status (draft, open, paid, uncollectible, void), amount due and paid, customer email, dates and the hosted invoice link; filter by status or customer. Read-only, free. Needs Stripe connected (connect_connector).",
     inputSchema: { status: z.string().optional().describe('filter to draft, open, paid, uncollectible or void'), customerId: z.string().optional().describe('Stripe customer id, cus_...'), limit: z.number().optional().describe('rows to return, 1 to 100; default 25'), after: z.string().optional().describe('pagination cursor: the last invoice id from the previous page') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/stripe/invoices', a); return ok(d.count ? `${d.count} invoice(s):\n${d.invoices.map(i => `• ${i.number || i.id} ${i.status} — ${i.amountPaid}/${i.amountDue} ${i.currency} — ${i.customerEmail || i.customer} — ${i.created.slice(0, 10)}${i.hostedInvoiceUrl ? ` ${i.hostedInvoiceUrl}` : ''}`).join('\n')}${d.hasMore ? '\n(more: pass after=' + d.invoices[d.invoices.length - 1].id + ')' : ''}` : d.note, d); }));
   server.registerTool('list_stripe_products', {
     title: 'list stripe products',
-    description: "Products on the brand's Stripe account with their active prices (amount, currency, one-time or recurring interval), which is what create_stripe_payment_link and create_stripe_subscription take. active:false lists archived products too. Read-only, free. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Products on the brand's Stripe account with their active prices (amount, currency, one-time or recurring interval), which is what create_stripe_payment_link and create_stripe_subscription take. active:false lists archived products too. Read-only, free. Needs Stripe connected (connect_connector).",
     inputSchema: { active: z.boolean().optional().describe('false also lists archived products; omit or true for active products only'), limit: z.number().optional().describe('rows to return, 1 to 100; default 25'), after: z.string().optional().describe('pagination cursor: the last product id from the previous page') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/stripe/products', a); return ok(d.count ? `${d.count} product(s):\n${d.products.map(p => `• ${p.name} (${p.id})${p.active ? '' : ' · archived'}: ${p.prices.map(x => `${x.id} ${x.amount == null ? '?' : x.amount.toFixed(2)} ${x.currency}${x.interval ? '/' + x.interval : ''}${x.nickname ? ` (${x.nickname})` : ''}`).join(', ') || 'no active price'}`).join('\n')}${d.hasMore ? '\n(more: pass after=' + d.products[d.products.length - 1].id + ')' : ''}` : d.note, d); }));
   server.registerTool('stripe_balance', {
     title: 'stripe balance',
-    description: "The brand's Stripe balance (available and pending, per currency) and the most recent payouts with status and arrival date. Read-only, free. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "The brand's Stripe balance (available and pending, per currency) and the most recent payouts with status and arrival date. Read-only, free. Needs Stripe connected (connect_connector).",
     inputSchema: { limit: z.number().optional().describe('number of recent payouts to show, 1 to 100; default 25') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/stripe/balance', a); return ok(`${d.note}\n${(d.payouts || []).map(p => `• ${p.arrivalDate} ${p.amount} ${p.currency} ${p.status} (${p.id})`).join('\n')}`, d); }));
   server.registerTool('list_stripe_refunds', {
     title: 'list stripe refunds',
-    description: "Refunds on the brand's Stripe account, newest first: amount, status, reason and the charge refunded; filter by charge. Read-only, free. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Refunds on the brand's Stripe account, newest first: amount, status, reason and the charge refunded; filter by charge. Read-only, free. Needs Stripe connected (connect_connector).",
     inputSchema: { chargeId: z.string().optional().describe('only refunds of this charge, ch_...'), limit: z.number().optional().describe('rows to return, 1 to 100; default 25'), after: z.string().optional().describe('pagination cursor: the last refund id from the previous page') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/stripe/refunds', a); return ok(d.count ? `${d.count} refund(s):\n${d.refunds.map(r => `• ${r.created.slice(0, 10)} ${r.amount} ${r.currency} ${r.status}${r.reason ? ` (${r.reason})` : ''} on ${r.charge} (${r.id})`).join('\n')}` : d.note, d); }));
   server.registerTool('list_stripe_coupons', {
     title: 'list stripe coupons',
-    description: "Coupons on the brand's Stripe account: percent or amount off, duration, validity and redemptions. Read-only, free. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Coupons on the brand's Stripe account: percent or amount off, duration, validity and redemptions. Read-only, free. Needs Stripe connected (connect_connector).",
     inputSchema: { limit: z.number().optional().describe('rows to return, 1 to 100; default 25'), after: z.string().optional().describe('pagination cursor: the last coupon id from the previous page') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/stripe/coupons', a); return ok(d.count ? `${d.count} coupon(s):\n${d.coupons.map(c => `• ${c.id}${c.name ? ` ${c.name}` : ''}: ${c.percentOff != null ? c.percentOff + '% off' : c.amountOff + ' ' + c.currency + ' off'}, ${c.duration}${c.durationInMonths ? ' ' + c.durationInMonths + ' months' : ''}${c.valid ? '' : ' · no longer valid'} · redeemed ${c.timesRedeemed}${c.maxRedemptions ? '/' + c.maxRedemptions : ''}`).join('\n')}` : d.note, d); }));
   server.registerTool('create_stripe_product', {
     title: 'create stripe product',
-    description: "Create a product on the brand's Stripe account together with its default price: name, optional description, `amount` in MAJOR units — 19 or 19.00 both mean $19.00, and a zero-decimal currency like JPY is whole — a 3-letter currency, and an optional recurring interval (day, week, month, year) with intervalCount. Returns both ids, read back. On a LIVE key it shows what it is about to create and needs confirm:true; on a test key it just does it. Idempotent on its arguments. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Create a product on the brand's Stripe account together with its default price: name, optional description, `amount` in MAJOR units — 19 or 19.00 both mean $19.00, and a zero-decimal currency like JPY is whole — a 3-letter currency, and an optional recurring interval (day, week, month, year) with intervalCount. Returns both ids, read back. On a LIVE key it shows what it is about to create and needs confirm:true; on a test key it just does it. Idempotent on its arguments. Needs Stripe connected (connect_connector).",
     inputSchema: { name: z.string().describe('product name'), description: z.string().optional().describe('product description shown to customers in Stripe'), amount: z.number().describe('MAJOR units — 19 or 19.00 is $19.00, never 1900'), currency: z.string().describe('3-letter ISO currency code, e.g. usd'), interval: z.string().optional().describe('recurring interval: day, week, month or year; omit for a one-time price'), intervalCount: z.number().optional().describe('intervals between charges, e.g. 3 with month for quarterly'), nickname: z.string().optional().describe('internal label for the default price; not shown to customers'), metadata: z.record(z.any()).optional().describe('key/value metadata stored on the product'), confirm: z.boolean().optional().describe('true on a live key, after the user approves the preview') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/product', a); return ok(d.note, d); }));
   server.registerTool('create_stripe_price', {
     title: 'create stripe price',
-    description: "Add a price to an existing Stripe product: `amount` in MAJOR units (19 or 19.00 is $19.00, never 1900), currency, optional recurring interval and intervalCount, optional nickname. Read back. LIVE key: confirm:true after showing the preview. Idempotent on its arguments. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Add a price to an existing Stripe product: `amount` in MAJOR units (19 or 19.00 is $19.00, never 1900), currency, optional recurring interval and intervalCount, optional nickname. Read back. LIVE key: confirm:true after showing the preview. Idempotent on its arguments. Needs Stripe connected (connect_connector).",
     inputSchema: { productId: z.string().describe('product id, prod_..., from create_stripe_product or list_stripe_products'), amount: z.number().describe('MAJOR units — 19 or 19.00 is $19.00, never 1900'), currency: z.string().describe('3-letter ISO currency code, e.g. usd'), interval: z.string().optional().describe('recurring interval: day, week, month or year; omit for a one-time price'), intervalCount: z.number().optional().describe('intervals between charges, e.g. 3 with month for quarterly'), nickname: z.string().optional().describe('internal label for the price; not shown to customers'), confirm: z.boolean().optional().describe('true on a live key, after the user approves the preview') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/price', a); return ok(d.note, d); }));
   server.registerTool('create_stripe_payment_link', {
     title: 'create stripe payment link',
-    description: "Create a shareable Stripe Payment Link: for ONE price pass priceId (price_…) with an optional quantity; for several pass lineItems: [{priceId, quantity}]. Optionally redirect to afterCompletionUrl when paid. allowPromotionCodes:true shows the promotion-code box at checkout — needed for any 'use code X' ad. referenceId and utm return a taggedUrl: put THAT URL in the ad, and get_stripe_payment_link_revenue (groupBy reference) then counts that ad's purchases. Returns the URL. LIVE key: confirm:true after showing the preview. Idempotent on its arguments. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Create a shareable Stripe Payment Link: for ONE price pass priceId (price_…) with an optional quantity; for several pass lineItems: [{priceId, quantity}]. Optionally redirect to afterCompletionUrl when paid. allowPromotionCodes:true shows the promotion-code box at checkout — needed for any 'use code X' ad. referenceId and utm return a taggedUrl: put THAT URL in the ad, and get_stripe_payment_link_revenue (groupBy reference) then counts that ad's purchases. Returns the URL. LIVE key: confirm:true after showing the preview. Idempotent on its arguments. Needs Stripe connected (connect_connector).",
     inputSchema: { priceId: z.string().optional().describe('one price — the shorthand for a single line item'), quantity: z.number().optional().describe('quantity of priceId, e.g. 2'), lineItems: z.array(z.object({ priceId: z.string().describe('price id, price_...'), quantity: z.number().optional().describe('quantity of this price in the link') })).optional().describe('several prices at once; use instead of priceId'), afterCompletionUrl: z.string().optional().describe('URL the buyer is sent to after paying'), allowPromotionCodes: z.boolean().optional().describe('show the promotion-code box at checkout'), referenceId: z.string().optional().describe('letters, digits, dashes, underscores (up to 200) — tags the returned taggedUrl for one ad; Stripe stores it on each purchase'), utm: z.object({ source: z.string().optional().describe('UTM source on the tagged URL; letters, digits, dashes and underscores, up to 150'), medium: z.string().optional().describe('UTM medium on the tagged URL; letters, digits, dashes and underscores, up to 150'), campaign: z.string().optional().describe('UTM campaign on the tagged URL; letters, digits, dashes and underscores, up to 150'), content: z.string().optional().describe('UTM content on the tagged URL; letters, digits, dashes and underscores, up to 150'), term: z.string().optional().describe('UTM term on the tagged URL; letters, digits, dashes and underscores, up to 150') }).optional().describe('UTM values on the taggedUrl (letters, digits, dashes, underscores, up to 150 each); Stripe passes them to the after-payment redirect only'), metadata: z.record(z.any()).optional().describe('key/value metadata stored on the payment link'), confirm: z.boolean().optional().describe('true on a live key, after the user approves the preview') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/payment-link', a); return ok(d.note, d); }));
   server.registerTool('create_stripe_coupon', {
     title: 'create stripe coupon',
-    description: "Create a Stripe coupon: exactly one of percentOff (1–100) or amountOff (major units) + currency; duration once (default), repeating (with durationInMonths) or forever; optional name, id and maxRedemptions. A coupon alone has NO code a customer can type: pass `code` (letters, digits, dashes) to also mint the customer-typable promotion code in the same call, with optional codeMaxRedemptions, expiresAt, firstTimeOnly and minimumAmount. Read back. LIVE key: confirm:true after showing the preview. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Create a Stripe coupon: exactly one of percentOff (1–100) or amountOff (major units) + currency; duration once (default), repeating (with durationInMonths) or forever; optional name, id and maxRedemptions. A coupon alone has NO code a customer can type: pass `code` (letters, digits, dashes) to also mint the customer-typable promotion code in the same call, with optional codeMaxRedemptions, expiresAt, firstTimeOnly and minimumAmount. Read back. LIVE key: confirm:true after showing the preview. Needs Stripe connected (connect_connector).",
     inputSchema: { name: z.string().optional().describe('display name for the coupon, for your records'), id: z.string().optional().describe('custom coupon id; Stripe generates one if omitted'), percentOff: z.number().optional().describe('percent discount, 1 to 100; use this or amountOff'), amountOff: z.number().optional().describe('fixed discount in major units, e.g. 5 = 5.00; needs currency'), currency: z.string().optional().describe('3-letter currency code; required with amountOff'), duration: z.string().optional().describe('once (default), repeating or forever'), durationInMonths: z.number().optional().describe('months the discount applies, with duration repeating'), maxRedemptions: z.number().optional().describe('uses of the COUPON across every code'), code: z.string().optional().describe('the customer-typable promotion code, e.g. SUMMER20 — letters, digits and dashes only; refused (never altered) otherwise'), codeMaxRedemptions: z.number().optional().describe('uses of this CODE'), expiresAt: z.string().optional().describe('YYYY-MM-DD the code stops working'), firstTimeOnly: z.boolean().optional().describe("the code works only on a customer's first purchase"), minimumAmount: z.number().optional().describe('minimum order in MAJOR units for the code'), minimumAmountCurrency: z.string().optional().describe("currency for the code's minimumAmount, e.g. usd"), confirm: z.boolean().optional().describe('true on a live key, after the user approves the preview') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/coupon', a); return ok(d.note, d); }));
   server.registerTool('create_stripe_customer', {
     title: 'create stripe customer',
-    description: "Create a Stripe customer by email (optional name, phone, description, metadata). If a customer with that email already exists it is returned instead and nothing is created — pass allowDuplicate:true to create a second one on purpose. LIVE key: confirm:true after showing the preview. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Create a Stripe customer by email (optional name, phone, description, metadata). If a customer with that email already exists it is returned instead and nothing is created — pass allowDuplicate:true to create a second one on purpose. LIVE key: confirm:true after showing the preview. Needs Stripe connected (connect_connector).",
     inputSchema: { email: z.string().describe('customer email; the key Stripe matches duplicates on'), name: z.string().optional().describe('customer name'), phone: z.string().optional().describe('customer phone number'), description: z.string().optional().describe('internal note on the customer record'), metadata: z.record(z.any()).optional().describe('key/value metadata stored on the customer'), allowDuplicate: z.boolean().optional().describe('true = create a second customer even if this email already has one'), confirm: z.boolean().optional().describe('true on a live key, after the user approves the preview') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/customer', a); return ok(d.note, d); }));
   server.registerTool('create_stripe_subscription', {
     title: 'create stripe subscription',
-    description: "Subscribe a Stripe customer (cus_…) to a price (price_…), optional quantity and trialDays. THIS CHARGES THE CUSTOMER'S SAVED PAYMENT METHOD when there is no trial, so it ALWAYS needs confirm:true (test keys included) after you show the user exactly what will be created. Read back; an INCOMPLETE status means no chargeable card is on file. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Subscribe a Stripe customer (cus_…) to a price (price_…), optional quantity and trialDays. THIS CHARGES THE CUSTOMER'S SAVED PAYMENT METHOD when there is no trial, so it ALWAYS needs confirm:true (test keys included) after you show the user exactly what will be created. Read back; an INCOMPLETE status means no chargeable card is on file. Needs Stripe connected (connect_connector).",
     inputSchema: { customerId: z.string().describe('customer id, cus_...'), priceId: z.string().describe('recurring price id, price_...'), quantity: z.number().optional().describe('quantity of the price, e.g. number of seats'), trialDays: z.number().optional().describe('free trial length in days before the first charge'), metadata: z.record(z.any()).optional().describe('key/value metadata stored on the subscription'), confirm: z.boolean().optional().describe('true to charge the saved card; always required, test keys included') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/subscription', a); return ok(d.note, d); }));
   server.registerTool('cancel_stripe_subscription', {
     title: 'cancel stripe subscription',
-    description: "Cancel a Stripe subscription: at the end of the current period by default (the customer keeps access until then), or immediately:true to end it now. ALWAYS needs confirm:true, test keys included. The read-back distinguishes the two — a period-end cancel reports the date it will end and the status it keeps until then, an immediate one reports status canceled. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Cancel a Stripe subscription: at the end of the current period by default (the customer keeps access until then), or immediately:true to end it now. ALWAYS needs confirm:true, test keys included. The read-back distinguishes the two — a period-end cancel reports the date it will end and the status it keeps until then, an immediate one reports status canceled. Needs Stripe connected (connect_connector).",
     inputSchema: { subscriptionId: z.string().describe('subscription id, sub_...'), immediately: z.boolean().optional().describe('true = end now; omitted or false = end at the period end'), confirm: z.boolean().optional().describe('true after the user approves this cancellation') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/subscription/cancel', a); return ok(d.note, d); }));
   server.registerTool('refund_stripe_charge', {
     title: 'refund stripe charge',
-    description: "Refund a Stripe charge (ch_… or a pi_… payment intent): the full refundable amount, or a partial `amount` in major units; optional reason duplicate / fraudulent / requested_by_customer. ALWAYS needs confirm:true, test keys included. Read back. Needs Stripe connected (Connectors > Stripe, or connect_connector).",
+    description: "Refund a Stripe charge (ch_… or a pi_… payment intent): the full refundable amount, or a partial `amount` in major units; optional reason duplicate / fraudulent / requested_by_customer. ALWAYS needs confirm:true, test keys included. Read back. Needs Stripe connected (connect_connector).",
     inputSchema: { chargeId: z.string().describe('charge id, ch_..., or payment intent id, pi_...'), amount: z.number().optional().describe('partial refund in major units; omit to refund the full refundable amount'), reason: z.string().optional().describe('duplicate, fraudulent or requested_by_customer'), confirm: z.boolean().optional().describe('true after the user approves this refund') },
     outputSchema: { ok: z.boolean().optional(), note: z.string().optional(), count: z.number().optional(), hasMore: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/stripe/refund', a); return ok(d.note, d); }));
-  const stripeConnected = 'Needs Stripe connected (Connectors > Stripe, or connect_connector).';
+  const stripeConnected = 'Needs Stripe connected (connect_connector).';
   server.registerTool('list_stripe_promotion_codes', {
     title: 'list stripe promotion codes',
     description: `Promotion codes on the brand's Stripe account — the codes customers TYPE at checkout — with the coupon each applies, active or not, times redeemed / max, expiry, first-purchase-only and minimum-order rules. Filter by active, code or couponId. Read-only, free. ${stripeConnected}`,
@@ -21588,7 +21723,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     path2: z.string().optional().describe('second display-URL path segment (only with path1)'),
   };
   const msAcct = {
-    adAccountId: z.string().optional().describe('Microsoft ad account id — omit to use the single shared account'),
+    adAccountId: z.string().optional().describe('omit if only one is shared'),
     accountId: z.string().optional().describe('older name for adAccountId (MCP only)'),
   };
   const msKeywordShape = z.array(z.object({
@@ -21637,7 +21772,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('microsoft_ads_keyword_ideas', {
     title: 'Microsoft Advertising keyword planner',
-    description: 'Microsoft Advertising\u2019s KEYWORD PLANNER — real monthly search volume, competition, suggested bid and ad impression share, expanded from seed keywords, a landing-page URL to mine, or a category. Run it BEFORE choosing keywords for a Microsoft campaign. locationIds is REQUIRED and deliberately not defaulted: a search volume with no market attached is a number nobody can act on, and inventing a country would silently answer about the wrong market — use microsoft_ads_geo_search to resolve a country or city name to an id, free. SAY THIS WHEN REPORTING: Competition is Microsoft\u2019s Low/Medium/High bucket, NOT a percentage; MonthlySearchCounts is a per-month series rather than one number; SuggestedBid is in the account currency. An empty result means Microsoft found no ideas for those seeds, never that nobody searches for them. Read-only, 0 credits.',
+    description: 'Microsoft Advertising\u2019s KEYWORD PLANNER — real monthly search volume, competition, suggested bid and ad impression share, expanded from seed keywords, a landing-page URL to mine, or a category. Run it BEFORE choosing keywords for a Microsoft campaign. locationIds is REQUIRED and deliberately not defaulted: a search volume with no market attached is a number nobody can act on, and inventing a country would silently answer about the wrong market — use microsoft_ads_geo_search to resolve a country or city name to an id, free. SAY THIS WHEN REPORTING: Competition is Microsoft\u2019s Low/Medium/High bucket, NOT a percentage; MonthlySearchCounts is a per-month series rather than one number; SuggestedBid is in the account currency. An empty result means Microsoft found no ideas for those seeds, never that nobody searches for them. Read-only, free.',
     inputSchema: {
       ...msAcct,
       keywords: z.array(z.string()).optional().describe('seed terms to expand from'),
@@ -21659,7 +21794,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('microsoft_ads_traffic_estimates', {
     title: 'Microsoft Advertising traffic estimates',
-    description: 'What a set of keywords would DELIVER on Microsoft Advertising at a given bid — estimated impressions, clicks, CTR, average CPC, average position and total cost. maxCpc is REQUIRED because a traffic estimate IS a function of the bid; estimating without one would be inventing the input. locationIds is REQUIRED for the same reason a search volume needs a market. SAY THIS WHEN REPORTING: Microsoft returns a MINIMUM and a MAXIMUM per keyword — quote the range, never average the two into a single figure — and every number here is a FORECAST, so never present it as measured performance. Read-only, 0 credits.',
+    description: 'What a set of keywords would DELIVER on Microsoft Advertising at a given bid — estimated impressions, clicks, CTR, average CPC, average position and total cost. maxCpc is REQUIRED because a traffic estimate IS a function of the bid; estimating without one would be inventing the input. locationIds is REQUIRED for the same reason a search volume needs a market. SAY THIS WHEN REPORTING: Microsoft returns a MINIMUM and a MAXIMUM per keyword — quote the range, never average the two into a single figure — and every number here is a FORECAST, so never present it as measured performance. Read-only, free.',
     inputSchema: {
       ...msAcct,
       keywords: z.array(z.string()).describe('the keywords to estimate'),
@@ -21676,7 +21811,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('microsoft_ads_budget_opportunities', {
     title: 'Where Microsoft says budget is capping delivery',
-    description: 'Where a Microsoft Advertising campaign is BUDGET-CONSTRAINED — Microsoft\u2019s own recommended budget against the current one, the estimated WEEKLY click and impression gain from raising it, and a budget/return curve. Omit campaignId for the whole account. SAY THIS WHEN REPORTING: these are Microsoft\u2019s FORECASTS, never measurements — a projected increase has not happened — and acting on one spends real money, so it takes set_microsoft_ads_budget with confirm:true (check in with the user first unless they’ve told you to act on your own). Microsoft EXCLUDES user-paused campaigns from this analysis, so a paused campaign is absent by design rather than well-funded. Read-only, 0 credits.',
+    description: 'Where a Microsoft Advertising campaign is BUDGET-CONSTRAINED — Microsoft\u2019s own recommended budget against the current one, the estimated WEEKLY click and impression gain from raising it, and a budget/return curve. Omit campaignId for the whole account. SAY THIS WHEN REPORTING: these are Microsoft\u2019s FORECASTS, never measurements — a projected increase has not happened — and acting on one spends real money, so it takes set_microsoft_ads_budget with confirm:true (check in with the user first unless they’ve told you to act on your own). Microsoft EXCLUDES user-paused campaigns from this analysis, so a paused campaign is absent by design rather than well-funded. Read-only, free.',
     inputSchema: { ...msAcct, campaignId: z.string().optional().describe('omit for the whole account') },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), opportunities: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -21862,7 +21997,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       keywordId: z.string().optional().describe('keyword id (level:"keyword" — pass adGroupId too)'),
       confirm: z.boolean().optional().describe('REQUIRED true — the delete is permanent'),
       confirmName: z.string().optional().describe('the object’s EXACT name, required when it has children / is Active / has spent'),
-      confirmChildren: z.number().optional().describe('the exact number of children reported by the unconfirmed call, required when it has any'),
+      confirmChildren: z.number().optional().describe('exact child count the unconfirmed call reported; required when it has any'),
     },
     outputSchema: { ok: z.boolean().optional(), level: z.string().optional(), id: z.string().optional(), deleted: z.boolean().optional(), verdict: z.string().optional(), blastRadius: z.record(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -21887,7 +22022,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Read the product offers in a Microsoft Merchant Center store \u2014 the feed a Microsoft Shopping campaign serves from. Pass productId to fetch ONE offer, or omit it to page the store (limit up to 250, then pass the returned pageToken). MICROSOFT'S PRODUCT IDS ARE COMPOSED AND CASE SENSITIVE: the id is channel:contentLanguage:targetCountry:offerId (e.g. Online:en:US:Sku123), not the bare offerId, and a re-cased id addresses nothing \u2014 always use the id this tool returned. Read-only, free, 0 credits.",
     inputSchema: {
       ...msAcct,
-      merchantId: z.string().optional().describe('Microsoft Merchant Center store id from list_microsoft_merchant_stores \u2014 omit when the account has exactly one store'),
+      merchantId: z.string().optional().describe('store id (list_microsoft_merchant_stores); omit if there is only one'),
       productId: z.string().optional().describe('fully qualified id (channel:contentLanguage:targetCountry:offerId, e.g. Online:en:US:Sku123) to fetch ONE offer'),
       limit: z.number().optional().describe('up to 250, default 25'),
       pageToken: z.string().optional().describe('the nextPageToken from a previous call'),
@@ -21903,7 +22038,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Add or update product offers in a Microsoft Merchant Center store. THE ONE THING TO KNOW BEFORE CALLING IT: Microsoft has NO partial update \u2014 'because an update is an insert operation, you must include all fields of the offer in the request' \u2014 so a title-only 'update' CLEARS every other field. Always send the whole offer. Ten fields are required: availability, channel, condition, contentLanguage, imageLink, link, offerId, price, targetCountry, title; brand/gtin/mpn are strongly recommended and their absence is set as identifierExists:false for you. Pass product for one offer or products[] for a batch (Hermoso caps a batch at 300 \u2014 Microsoft publishes two contradictory ceilings for this and we take the lower). Pass dryRun:true to validate against Microsoft without writing anything; Microsoft returns no ids on a dry run, so none is claimed. Feed edits cannot spend and cannot start an auction, but an offer goes through editorial review \u2014 being STORED is not the same as being served. Everything is read back from Microsoft. 0 credits.",
     inputSchema: {
       ...msAcct,
-      merchantId: z.string().optional().describe('Microsoft Merchant Center store id from list_microsoft_merchant_stores \u2014 omit when the account has exactly one store'),
+      merchantId: z.string().optional().describe('store id (list_microsoft_merchant_stores); omit if there is only one'),
       product: z.record(z.any()).optional().describe('ONE whole offer \u2014 availability, channel, condition, contentLanguage, imageLink, link, offerId, price{value,currency}, targetCountry, title are required; brand/gtin/mpn strongly recommended'),
       products: z.array(z.record(z.any())).optional().describe('several whole offers in one batch, maximum 300'),
       catalogId: z.string().optional().describe('write into a specific catalog instead of the store default'),
@@ -21920,7 +22055,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Delete one product offer from a Microsoft Merchant Center store. Pass productId as the FULLY QUALIFIED id (channel:contentLanguage:targetCountry:offerId), not the offerId. Call without confirm first \u2014 nothing is deleted and you get Microsoft's own better advice back: deleted products can take UP TO 12 HOURS to stop delivering, so if the goal is to stop showing it today, upsert it with availability 'out of stock' instead. The outcome is READ BACK by re-fetching the offer, and says 'deleted', 'not confirmed' or 'could not tell' \u2014 repeat that verbatim rather than claiming success from the delete's own empty response. 0 credits.",
     inputSchema: {
       ...msAcct,
-      merchantId: z.string().optional().describe('Microsoft Merchant Center store id from list_microsoft_merchant_stores \u2014 omit when the account has exactly one store'),
+      merchantId: z.string().optional().describe('store id (list_microsoft_merchant_stores); omit if there is only one'),
       productId: z.string().describe('the FULLY QUALIFIED id (channel:contentLanguage:targetCountry:offerId), not the offerId'),
       confirm: z.boolean().optional().describe('REQUIRED true \u2014 call without it first to see Microsoft\u2019s own advice about the 12-hour delivery tail'),
     },
@@ -21935,7 +22070,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Why a Microsoft Merchant Center store's products are NOT serving \u2014 the approved / disapproved / expiring counts plus the per-offer disapprovals and warnings with Microsoft's own issue codes. This is the tool to reach for when a Microsoft Shopping campaign is live and showing nothing. TWO CAVEATS THAT LOOK LIKE FAILURES AND ARE NOT, both repeated in the note: Microsoft returns detail rows ONLY for offers that are Disapproved or in Warning, so an EMPTY detail list is the healthy state; and a status change takes up to two hours to reach the summary, so a fresh upload legitimately shows as nothing yet. Read-only, free, 0 credits.",
     inputSchema: {
       ...msAcct,
-      merchantId: z.string().optional().describe('Microsoft Merchant Center store id from list_microsoft_merchant_stores \u2014 omit when the account has exactly one store'),
+      merchantId: z.string().optional().describe('store id (list_microsoft_merchant_stores); omit if there is only one'),
       limit: z.number().optional().describe('up to 250, default 25'),
       pageToken: z.string().optional().describe('nextPageToken from a previous result, to get the next page'),
     },
@@ -21950,7 +22085,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "List the catalogs inside a Microsoft Merchant Center store. Catalogs logically group products, and a Shopping campaign's product scope points at them. Each row says whether publishing is ENABLED \u2014 products in a catalog with publishing off do not serve at all, which is a common and invisible reason a feed appears healthy and delivers nothing. Products go into the store's default catalog unless a call names catalogId. Read-only, free, 0 credits.",
     inputSchema: {
       ...msAcct,
-      merchantId: z.string().optional().describe('Microsoft Merchant Center store id from list_microsoft_merchant_stores \u2014 omit when the account has exactly one store'),
+      merchantId: z.string().optional().describe('store id (list_microsoft_merchant_stores); omit if there is only one'),
     },
     outputSchema: { ok: z.boolean().optional(), merchantId: z.string().optional(), count: z.number().optional(), catalogs: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -21963,7 +22098,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: "Create, update or delete a catalog in a Microsoft Merchant Center store. Creating needs name + market + isPublishingEnabled; updating needs catalogId + name + isPublishingEnabled (market is not settable after creation). isPublishingEnabled is NEVER defaulted on \u2014 products serve only when it is true, so publishing a catalogue is always an explicit choice. Names must be unique within the store and are capped at 70 characters. Pass deleteIt:true with catalogId and confirm:true to remove one. Every outcome is READ BACK from Microsoft. 0 credits.",
     inputSchema: {
       ...msAcct,
-      merchantId: z.string().optional().describe('Microsoft Merchant Center store id from list_microsoft_merchant_stores \u2014 omit when the account has exactly one store'),
+      merchantId: z.string().optional().describe('store id (list_microsoft_merchant_stores); omit if there is only one'),
       catalogId: z.string().optional().describe('set to UPDATE or DELETE an existing catalog; omit to create a new one'),
       name: z.string().optional().describe('unique within the store, maximum 70 characters'),
       market: z.string().optional().describe('REQUIRED when creating \u2014 where the products are served, e.g. en-US. Not settable afterwards'),
@@ -22159,14 +22294,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('create_amazon_ads_campaign', {
     title: 'Create an Amazon Sponsored Products campaign (paused)',
     description: 'Create an Amazon Sponsored Products campaign, always created PAUSED and read back. targetingType AUTO (Amazon chooses the searches) or MANUAL (you add keywords). dailyBudget is a plain amount in the profile currency, not micros. Nothing spends until set_amazon_ads_status with confirm:true. Free.',
-    inputSchema: { amazonProfileId: amzProfile, name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'), targetingType: z.enum(['AUTO', 'MANUAL']).optional().describe('default MANUAL'), dailyBudget: z.number().describe('daily budget in the profile currency'), biddingStrategy: amzStrategy, placementAdjustments: amzPlacements, startDate: z.string().optional().describe('YYYY-MM-DD, default today'), endDate: z.string().optional().describe('YYYY-MM-DD'), portfolioId: z.string().optional().describe('an existing portfolio id') },
+    inputSchema: { amazonProfileId: amzProfile, name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'), targetingType: z.enum(['AUTO', 'MANUAL']).optional().describe('default MANUAL'), dailyBudget: z.number().describe('daily budget in the profile currency'), biddingStrategy: amzStrategy, placementAdjustments: amzPlacements, startDate: z.string().optional().describe('YYYY-MM-DD, default today'), endDate: z.string().optional().describe('YYYY-MM-DD'), portfolioId: z.string().optional().describe('an existing portfolio id') },
     outputSchema: { ...amzOut, campaignId: z.string().optional(), state: z.string().nullable().optional(), campaign: z.any().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/amazon-ads/campaign', a); return ok(d.note, d); }));
   server.registerTool('create_amazon_ads_ad_group', {
     title: 'Create an Amazon ad group (paused)',
     description: 'Create an ad group inside an Amazon Sponsored Products campaign, created PAUSED and read back. defaultBid is the cost-per-click bid in the profile currency for any keyword without its own bid. Free.',
-    inputSchema: { amazonProfileId: amzProfile, campaignId: z.string().describe('the campaign id'), name: z.string().optional().describe('ad group name; omit to use the ad account naming pattern (get_ad_account_conventions)'), defaultBid: z.number().describe('default cost-per-click bid in the profile currency') },
+    inputSchema: { amazonProfileId: amzProfile, campaignId: z.string().describe('the campaign id'), name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'), defaultBid: z.number().describe('default cost-per-click bid in the profile currency') },
     outputSchema: { ...amzOut, adGroupId: z.string().optional(), state: z.string().nullable().optional(), adGroup: z.any().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/amazon-ads/ad-group', a); return ok(d.note, d); }));
@@ -22268,7 +22403,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create an AppLovin Ads campaign (paused)',
     description: 'Create an AppLovin Ads campaign, read back PAUSED: AppLovin ignores status on create, so Hermoso pauses it straight after. A WEB campaign needs name, websiteUrl, countries, dailyBudget, goalType and goalValue (CPE also eventTarget; CHK_ROAS also roasDayTarget). APP campaigns add platform, packageName, trackingMethod, clickUrl, impressionUrl (iOS: itunesId). Every field is checked before AppLovin is called.' + AL_CM_NOTE,
     inputSchema: {
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'), type: z.enum(['WEB', 'APP']).optional().describe('default: the connected account’s type'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'), type: z.enum(['WEB', 'APP']).optional().describe('default: the connected account’s type'),
       websiteUrl: z.string().optional().describe('WEB: full landing page URL with tracking parameters'),
       countries: z.array(z.string()).describe('ISO codes, e.g. ["US","CA"]'),
       usRegions: alIds.describe('US state codes, only with US'), usMetros: alIds.describe('US metro names such as NEW_YORK; not with usRegions'),
@@ -22487,7 +22622,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.group('ads');
   const xAcct = {
-    adAccountId: z.string().optional().describe('X ad account id (list_x_ads_accounts); omit if only one is shared'),
+    adAccountId: z.string().optional().describe('from list_x_ads_accounts; omit if only one is shared'),
     accountId: z.string().optional().describe('older name for adAccountId (MCP only)'),
   };
   server.registerTool('list_x_ads_accounts', {
@@ -22512,7 +22647,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Create a campaign on X (Twitter). ALWAYS CREATED PAUSED with no override — it spends NOTHING until set_x_ads_status(confirm:true). A CAMPAIGN ALONE CANNOT SERVE ON X: it needs a line item and a promoted post underneath it, and the read-back says so rather than letting you call it a finished ad. Requires a funding instrument (a payment method on the X ad account) — omit fundingInstrumentId to be shown the usable ones, and if there are none this refuses with that reason instead of failing at X. Budgets are in the ad account’s own currency. Everything is READ BACK from X before you are told it exists; print the returned note verbatim.',
     inputSchema: {
       ...xAcct,
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       fundingInstrumentId: z.string().optional().describe('omit to be shown the account’s usable funding instruments'),
       dailyBudget: z.number().optional().describe('in the ad account’s currency'),
       totalBudget: z.number().optional().describe('lifetime budget in ad account currency'),
@@ -22537,7 +22672,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/x-ads/status', a); return ok(d.note, d); }));
   server.registerTool('microsoft_ads_bulk_download', {
     title: 'Export a Microsoft Advertising account as a bulk file',
-    description: 'Export a Microsoft Advertising account as a BULK FILE — one spreadsheet holding whatever slice of the account you ask for. This is the ONLY way to read most of a Microsoft account: roughly 185 of Microsoft’s record types are reachable here and nowhere else in Hermoso — sitelink / callout / structured-snippet / image / logo / price / promotion ad extensions, labels, shared negative keyword lists, bid strategies, audiences and their associations, experiments, seasonality adjustments, conversion goals, asset groups and listing groups, feeds. Pass entities[] (default Campaigns, AdGroups, Ads, Keywords), campaignIds[] to narrow it, or since for a DELTA of what changed (Microsoft refuses anything older than 30 days). The reply carries the WHOLE FILE as a string in `file` — edit that and pass it straight to microsoft_ads_bulk_upload, which is the round trip this exists for. A bulk export is a SNAPSHOT of what Microsoft held when it ran, never a live view, so do not quote a status from it as current after a change. Microsoft builds it asynchronously: a large account can come back pending:true with a downloadRequestId — call again with that id rather than resubmitting, which would export the whole account a second time. Read-only, 0 credits.',
+    description: 'Export a Microsoft Advertising account as a BULK FILE — one spreadsheet holding whatever slice of the account you ask for. This is the ONLY way to read most of a Microsoft account: roughly 185 of Microsoft’s record types are reachable here and nowhere else in Hermoso — sitelink / callout / structured-snippet / image / logo / price / promotion ad extensions, labels, shared negative keyword lists, bid strategies, audiences and their associations, experiments, seasonality adjustments, conversion goals, asset groups and listing groups, feeds. Pass entities[] (default Campaigns, AdGroups, Ads, Keywords), campaignIds[] to narrow it, or since for a DELTA of what changed (Microsoft refuses anything older than 30 days). The reply carries the WHOLE FILE as a string in `file` — edit that and pass it straight to microsoft_ads_bulk_upload, which is the round trip this exists for. A bulk export is a SNAPSHOT of what Microsoft held when it ran, never a live view, so do not quote a status from it as current after a change. Microsoft builds it asynchronously: a large account can come back pending:true with a downloadRequestId — call again with that id rather than resubmitting, which would export the whole account a second time. Read-only, free.',
     inputSchema: {
       ...msAcct,
       entities: z.array(z.string()).optional().describe('Microsoft DownloadEntity names — Campaigns, AdGroups, Ads, Keywords (the default), plus SitelinkAdExtensions, CalloutAdExtensions, Labels, Budgets, BidStrategies, AssetGroups, ConversionGoal, Experiments, Audiences and ~180 more. An unknown one is refused BY NAME, because Microsoft answers it with a deserialization error that names no field and reads like an outage'),
@@ -22581,7 +22716,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_microsoft_ads_conversion_goals', {
     title: 'Microsoft Advertising conversion goals',
-    description: 'The conversion goals on a Microsoft Advertising account — what the account COUNTS as a conversion, and therefore what every conversion-optimised bid strategy on it is optimising toward. Flags which ones are OFFLINE goals: those are the only goals send_microsoft_ads_offline_conversions can post to, and its conversionName must match one of their names EXACTLY, including case and spacing. An account with no goals at all has no conversion tracking — say that plainly rather than reporting an empty list, because it means smart bidding there has nothing to aim at. Read-only, 0 credits.',
+    description: 'The conversion goals on a Microsoft Advertising account — what the account COUNTS as a conversion, and therefore what every conversion-optimised bid strategy on it is optimising toward. Flags which ones are OFFLINE goals: those are the only goals send_microsoft_ads_offline_conversions can post to, and its conversionName must match one of their names EXACTLY, including case and spacing. An account with no goals at all has no conversion tracking — say that plainly rather than reporting an empty list, because it means smart bidding there has nothing to aim at. Read-only, free.',
     inputSchema: {
       ...msAcct,
       goalIds: z.array(z.string()).optional().describe('specific goal ids — omit for all of them'),
@@ -22619,7 +22754,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('microsoft_ads_auction_insights', {
     title: 'Who else is bidding on the same Microsoft auctions',
-    description: 'Who ELSE is competing for the same Microsoft Advertising auctions — the other advertisers’ domains with their impression share, overlap rate, position-above rate, top-of-page rate and outranking share. microsoft_ads_report tells you what the account did; this tells you who it did it against, which is the input to a bid or a creative decision rather than a report. Scope it with entityType Account (default, the whole account) / Campaign / AdGroup / Keyword plus entityIds (max 200), and optionally segment by up to three of Day, DayOfWeek, Device. SAY THIS WHEN REPORTING: every figure is a share of the auctions YOUR ads entered, never a measure of a competitor’s whole account or budget — a competitor missing from the list did not necessarily not bid. An empty result means there was no delivery to compare in that window, which is MISSING data; never report it as "nobody is bidding against you". Read-only, 0 credits.',
+    description: 'Who ELSE is competing for the same Microsoft Advertising auctions — the other advertisers’ domains with their impression share, overlap rate, position-above rate, top-of-page rate and outranking share. microsoft_ads_report tells you what the account did; this tells you who it did it against, which is the input to a bid or a creative decision rather than a report. Scope it with entityType Account (default, the whole account) / Campaign / AdGroup / Keyword plus entityIds (max 200), and optionally segment by up to three of Day, DayOfWeek, Device. SAY THIS WHEN REPORTING: every figure is a share of the auctions YOUR ads entered, never a measure of a competitor’s whole account or budget — a competitor missing from the list did not necessarily not bid. An empty result means there was no delivery to compare in that window, which is MISSING data; never report it as "nobody is bidding against you". Read-only, free.',
     inputSchema: {
       ...msAcct,
       entityType: z.enum(['Account', 'Campaign', 'AdGroup', 'Keyword']).optional().describe('default Account'),
@@ -22636,7 +22771,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('microsoft_ads_recommendations', {
     title: 'What Microsoft suggests changing on the account',
-    description: 'What Microsoft Advertising ITSELF suggests changing on the account: budget raises, new keywords, broad-match widenings, conflicting negative keywords to remove, and responsive search ads or extra headlines Microsoft has written. Each row carries the campaign and ad group it touches plus Microsoft’s OWN estimate of what applying it would add to clicks, impressions, conversions and COST; a budget recommendation states the current and the recommended daily amount, so the money is a vendor fact rather than a guess. SAY THIS WHEN REPORTING: every Microsoft recommendation INCREASES what the account buys, that is what they are for, so none of them is a free win, and an empty list means Microsoft has no ADVICE (usually too little delivery to compute any), never that the account is optimal. Dismissed recommendations are hidden unless you ask for them. Read-only, 0 credits.',
+    description: 'What Microsoft Advertising ITSELF suggests changing on the account: budget raises, new keywords, broad-match widenings, conflicting negative keywords to remove, and responsive search ads or extra headlines Microsoft has written. Each row carries the campaign and ad group it touches plus Microsoft’s OWN estimate of what applying it would add to clicks, impressions, conversions and COST; a budget recommendation states the current and the recommended daily amount, so the money is a vendor fact rather than a guess. SAY THIS WHEN REPORTING: every Microsoft recommendation INCREASES what the account buys, that is what they are for, so none of them is a free win, and an empty list means Microsoft has no ADVICE (usually too little delivery to compute any), never that the account is optimal. Dismissed recommendations are hidden unless you ask for them. Read-only, free.',
     inputSchema: {
       ...msAcct,
       types: z.array(z.string()).optional().describe('narrow to some of ADD_BROAD_MATCH_KEYWORD, CAMPAIGN_BUDGET, KEYWORD, REMOVE_CONFLICTING_NEGATIVE_KEYWORD, RESPONSIVE_SEARCH_AD, RESPONSIVE_SEARCH_AD_ASSET, all six by default. An unknown name is refused BY NAME, because Microsoft answers one with a deserialization error that names no field'),
@@ -22675,7 +22810,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/microsoft-ads/recommendations/dismiss', a); return ok(d.note, d); }));
   server.registerTool('microsoft_ads_auto_apply', {
     title: 'Is Microsoft changing this ad account by itself?',
-    description: 'Whether Microsoft is allowed to change this ad account BY ITSELF, unattended: the auto-apply opt-in status for each of the five recommendation types Microsoft supports. THIS IS THE READ THAT ANSWERS "is something changing my account when nobody is looking?", and it is worth running on any Microsoft account you inherit: an account can already be opted in without anyone at the brand having done it, and there is no other way to find out from here. A type Microsoft returns no status for is reported as UNKNOWN, never as off. TWO THINGS THAT CATCH PEOPLE OUT AND ARE STATED IN THE REPLY: these five type names are a DIFFERENT, case-sensitive vocabulary from the six microsoft_ads_recommendations uses (Microsoft cannot auto-apply a budget recommendation at all, there is no such type), and three of the five have no readable recommendation, so there is no way to preview what auto-apply would do for those. Read-only, 0 credits.',
+    description: 'Whether Microsoft is allowed to change this ad account BY ITSELF, unattended: the auto-apply opt-in status for each of the five recommendation types Microsoft supports. THIS IS THE READ THAT ANSWERS "is something changing my account when nobody is looking?", and it is worth running on any Microsoft account you inherit: an account can already be opted in without anyone at the brand having done it, and there is no other way to find out from here. A type Microsoft returns no status for is reported as UNKNOWN, never as off. TWO THINGS THAT CATCH PEOPLE OUT AND ARE STATED IN THE REPLY: these five type names are a DIFFERENT, case-sensitive vocabulary from the six microsoft_ads_recommendations uses (Microsoft cannot auto-apply a budget recommendation at all, there is no such type), and three of the five have no readable recommendation, so there is no way to preview what auto-apply would do for those. Read-only, free.',
     inputSchema: {
       ...msAcct,
       types: z.array(z.string()).optional().describe('narrow to some of ResponsiveSearchAdsOpportunity, MultiMediaAdsOpportunity, RemoveConflictingNegativeKeywordOpportunity, FixConversionGoalSettingsOpportunity, CreateConversionGoalOpportunity, all five by default'),
@@ -22697,7 +22832,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/microsoft-ads/auto-apply/set', a); return ok(d.note, d); }));
   server.registerTool('get_microsoft_ads_account_properties', {
     title: 'Read Microsoft Advertising account settings',
-    description: 'Read a Microsoft Advertising ad account’s account-level settings (Microsoft’s GetAccountProperties): TrackingUrlTemplate, FinalUrlSuffix, MSCLKIDAutoTaggingEnabled, AdClickParallelTracking, IncludeViewThroughConversions, ProfileExpansionEnabled, AllowImageAutoRetrieve, BusinessAttributes, AssetAIEnhancementOptout, AIDetectedContentWatermarkPolicy and the rest Microsoft returns, each flagged settable or read-only here. A property Microsoft does not return is reported as UNREAD (often a feature that has not reached the account yet), never as off or empty. AIDetectedContentWatermarkPolicy is the account-level AI-detected content watermark policy; Microsoft has not documented its values, so report what the account stores verbatim and do not guess what it means. Read-only, 0 credits.',
+    description: 'Read a Microsoft Advertising ad account’s account-level settings (Microsoft’s GetAccountProperties): TrackingUrlTemplate, FinalUrlSuffix, MSCLKIDAutoTaggingEnabled, AdClickParallelTracking, IncludeViewThroughConversions, ProfileExpansionEnabled, AllowImageAutoRetrieve, BusinessAttributes, AssetAIEnhancementOptout, AIDetectedContentWatermarkPolicy and the rest Microsoft returns, each flagged settable or read-only here. A property Microsoft does not return is reported as UNREAD (often a feature that has not reached the account yet), never as off or empty. AIDetectedContentWatermarkPolicy is the account-level AI-detected content watermark policy; Microsoft has not documented its values, so report what the account stores verbatim and do not guess what it means. Read-only, free.',
     inputSchema: {
       ...msAcct,
       names: z.array(z.string()).optional().describe('narrow to some account property names, e.g. ["AIDetectedContentWatermarkPolicy"]; all of them by default'),
@@ -23752,7 +23887,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/openai-ads/pixel', a); return ok(d.note, d); }));
   server.registerTool('get_openai_ads_pixel', {
     title: 'Read a ChatGPT Ads pixel',
-    description: 'Read one ChatGPT Ads pixel as OpenAI stores it: its name, both ids (the source id that create_openai_ads_conversion_event takes as sourceIds, and the snippet id that the JavaScript Pixel and send_openai_ads_conversions take) and whether AUTOMATIC ADVANCED MATCHING is on. Pass pixelId as EITHER id; with one pixel on the account it can be omitted. Automatic advanced matching makes the Pixel detect customer information (such as email and phone) on the site’s pages, hash it with SHA-256 in the browser and send the hash with conversion events; it is ON by OpenAI’s default for pixels created through the Ads API since 2026-08-17. Read-only, 0 credits.',
+    description: 'Read one ChatGPT Ads pixel as OpenAI stores it: its name, both ids (the source id that create_openai_ads_conversion_event takes as sourceIds, and the snippet id that the JavaScript Pixel and send_openai_ads_conversions take) and whether AUTOMATIC ADVANCED MATCHING is on. Pass pixelId as EITHER id; with one pixel on the account it can be omitted. Automatic advanced matching makes the Pixel detect customer information (such as email and phone) on the site’s pages, hash it with SHA-256 in the browser and send the hash with conversion events; it is ON by OpenAI’s default for pixels created through the Ads API since 2026-08-17. Read-only, free.',
     inputSchema: {
       pixelId: z.string().optional().describe('the pixel source id or its snippet id (either works); optional when the account has one pixel'),
     },
@@ -23920,7 +24055,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add a ChatGPT Ads ad group',
     description: 'Add an ad group to an existing ChatGPT Ads campaign. Created PAUSED by default. Bidding: leave it out and the ad group gets INTELLIGENT BIDDING (OpenAI’s renamed “Maximize results”: maximize_clicks / maximize_conversions, no amount; needs a daily campaign budget). From 2026-11-09: bidStrategy target_cpa + targetCpa (conversions campaigns) or target_cpc + targetCpc (clicks campaigns). A fixed maxBid is Max Bid / Max CPC, deprecated and retired by ChatGPT Ads on 2027-01-01. The reply says if ChatGPT Ads stored a different bid than was sent. Its context hints ARE the targeting on this platform: up to 2,000 natural-language descriptions of the conversations, topics or questions where this offering is relevant — not exact-match keywords, and no guarantee of delivery. Write many distinct ones rather than variations of the same phrase. If the parent campaign is already LIVE (active), creating this ad group active starts REAL AD SPEND on the next auction, exactly like activating it — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show what would begin serving and its budget) before sending confirm:true. Leaving it paused never needs confirmation. The whole tree is READ BACK from OpenAI before you are told it exists.',
     inputSchema: {
-      campaignId: z.string().describe('campaign id to add the ad group to'), name: z.string().optional().describe('ad group name; omit to use the ad account naming pattern (get_ad_account_conventions)'), description: z.string().optional().describe('optional ad group description'),
+      campaignId: z.string().describe('campaign id to add the ad group to'), name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'), description: z.string().optional().describe('optional ad group description'),
       maxBid: z.number().optional().describe("DEPRECATED — Max Bid / Max CPC, retired by ChatGPT Ads on 2027-01-01: a fixed bid in the account currency (bidStrategy fixed_bid; on a conversions campaign it is the CPA bid). Needed only on an impressions campaign (per impression); otherwise use intelligent bidding or a target."),
       bidStrategy: z.enum(['fixed_bid', 'maximize_clicks', 'maximize_conversions', 'target_cpc', 'target_cpa']).optional().describe("HOW THIS AD GROUP BIDS. OMIT IT (and maxBid) and a clicks or conversions campaign with a DAILY budget gets INTELLIGENT BIDDING — OpenAI’s new name for “Maximize results”: maximize_clicks / maximize_conversions, no amount. From 2026-11-09 OpenAI adds COST TARGETS: target_cpa with targetCpa (conversions campaigns) and target_cpc with targetCpc (clicks campaigns); OpenAI may bid above or below the target in any one auction, so set it from the recent actual CPA/CPC in openai_ads_report. An account OpenAI has not switched on yet is refused with that date. fixed_bid (with maxBid) is Max Bid / Max CPC: DEPRECATED, retired by ChatGPT Ads on 2027-01-01 and refused from then — do not choose it for a new ad group except on an impressions campaign. The strategy must match the campaign: maximize_clicks / target_cpc need biddingType clicks, maximize_conversions / target_cpa need conversions."),
       targetCpa: z.number().optional().describe("Target CPA in the account currency: the average cost per conversion OpenAI aims for (bidStrategy target_cpa, conversions campaign, from 2026-11-09). Billing stays per click. Not with maxBid."),
@@ -24142,7 +24277,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       adId: z.string().optional().describe('ad id to archive; use with level ad'),
       confirm: z.boolean().optional().describe('REQUIRED true — archiving cannot be undone'),
       confirmName: z.string().optional().describe('the object’s EXACT name, required when it has children or is live'),
-      confirmChildren: z.number().optional().describe('the exact number of children reported by the unconfirmed call, required when it has any'),
+      confirmChildren: z.number().optional().describe('exact child count the unconfirmed call reported; required when it has any'),
     },
     outputSchema: { ok: z.boolean().optional(), level: z.string().optional(), id: z.string().optional(), archived: z.boolean().optional(), verdict: z.string().optional(), blastRadius: z.record(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -24160,7 +24295,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     utm: z.object({ source: z.string().optional().describe('utm_source tag merged into destinationUrl; Pinterest has no UTM field'), medium: z.string().optional().describe('utm_medium tag merged into destinationUrl; Pinterest has no UTM field'), campaign: z.string().optional().describe('utm_campaign tag merged into destinationUrl; Pinterest has no UTM field'), term: z.string().optional().describe('utm_term tag merged into destinationUrl; Pinterest has no UTM field'), content: z.string().optional().describe('utm_content tag merged into destinationUrl; Pinterest has no UTM field') }).optional().describe('UTM tags merged into destinationUrl as utm_source / utm_medium / utm_campaign / utm_term / utm_content — Pinterest has no UTM field of its own. Other query parameters and Pinterest macros like {campaignid} are kept'),
   };
   const pinAdGroupShape = {
-    name: z.string().optional().describe('ad group name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+    name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
     billableEvent: z.enum(['CLICKTHROUGH', 'IMPRESSION', 'VIDEO_V_50_MRC']).optional().describe('LEAVE THIS OUT unless you know better — Pinterest ties it to the campaign objective and refuses a mismatch: CONSIDERATION takes CLICKTHROUGH; AWARENESS, SALES, LEADS, WEB_CONVERSION, VIDEO_COMPLETION and APP_INSTALL take IMPRESSION; CATALOG_SALES takes either. Omitted -> the right one for the objective is used.'),
     bid: z.number().optional().describe('REQUIRED — what you pay per billable event, in the ad account’s currency. Pinterest rejects an ad group without one and Hermoso will not invent a bid. It must also be BELOW the campaign budget and above Pinterest’s own bid floor for the placement, both of which Pinterest states in its refusal.'),
     budget: z.number().optional().describe('ad-group budget — only valid when the campaign is NOT budget-optimized (Pinterest optimizes at campaign level by default)'),
@@ -24172,7 +24307,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   const oaiNote = (d) => ok(d.note, d);
   server.registerTool('list_openai_ads_lead_forms', {
     title: 'List ChatGPT Ads lead forms',
-    description: 'The ChatGPT Ads LEAD FORMS on this ad account — id, status (draft/published/archived), draft and published revision ids, fields. A lead form is what a Business Agent uses to collect a name/email/choice inside the chat; it only collects once PUBLISHED, and leads only arrive somewhere once a lead-sync subscription exists (list_openai_ads_lead_sync). Read-only, 0 credits. Needs ChatGPT Ads connected.',
+    description: 'The ChatGPT Ads LEAD FORMS on this ad account — id, status (draft/published/archived), draft and published revision ids, fields. A lead form is what a Business Agent uses to collect a name/email/choice inside the chat; it only collects once PUBLISHED, and leads only arrive somewhere once a lead-sync subscription exists (list_openai_ads_lead_sync). Read-only, free. Needs ChatGPT Ads connected.',
     inputSchema: {}, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async () => oaiNote(await apiGet('/api/openai-ads/lead-forms'))));
   server.registerTool('create_openai_ads_lead_form', {
@@ -24407,7 +24542,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Build a Pinterest ad campaign (paused)',
     description: 'Build a campaign on a connected Pinterest ad account. ALWAYS created PAUSED — worth knowing that Pinterest’s own API defaults new campaigns to ACTIVE, so this deliberately overrides that; it spends NOTHING until you activate it with set_pinterest_ads_status(confirm:true). Pinterest’s object graph is campaign -> ad group -> ad, and an ad PROMOTES AN EXISTING PIN, so a campaign ON ITS OWN CANNOT SERVE AN IMPRESSION: pass adGroup{name, targetingSpec, ad{pinId}} and this builds the whole tree. Pinterest has NO atomic multi-object write, so the levels are created in sequence and the campaign is ARCHIVED again if anything below it is rejected (Pinterest has no delete) — you never inherit a half-built campaign. Budgets are ordinary amounts in the ad account’s currency; the micro-currency conversion Pinterest requires is handled for you. Every ad group must target at least one place. Everything is READ BACK from Pinterest before you are told it exists; print the returned note verbatim, and if it says the campaign cannot serve yet, say that rather than calling it a finished ad.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       name: z.string().optional().describe('campaign name, ≤255 characters; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       objective: z.enum(['AWARENESS', 'CONSIDERATION', 'WEB_CONVERSION', 'CATALOG_SALES', 'VIDEO_COMPLETION', 'APP_INSTALL', 'SALES', 'LEADS', 'CTV_CONSIDERATION']).describe('Pinterest requires an objective and will not guess one. CATALOG_SALES and WEB_CONVERSION are LEGACY: Pinterest disables creating them on 2027-02-01 — use SALES (with intendedPromotionType CATALOG for a shopping/catalog campaign) instead'),
       dailyBudget: z.number().optional().describe('daily cap in the ad account’s currency'),
@@ -24434,7 +24569,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add a Pinterest ad group',
     description: 'Add an ad group to an existing Pinterest campaign — optionally with its ad in the same call. Created PAUSED by default. Pinterest REQUIRES every ad group to target at least one place, so targetingSpec must carry a GEO array or a LOCATION object. If the parent campaign is already LIVE (ACTIVE), creating this ad group ACTIVE starts REAL AD SPEND on the next auction, exactly like activating it — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show what would begin serving and its budget) before sending confirm:true. Leaving it paused never needs confirmation. Read back from Pinterest before you are told it exists.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       campaignId: z.string().describe('the campaign this ad group belongs to'),
       ...pinAdGroupShape,
       ad: z.object(pinAdShape).optional().describe('create the ad in the same call'),
@@ -24447,7 +24582,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Pinterest ad',
     description: 'Create the actual AD inside a Pinterest ad group — this is the object that carries the creative; a campaign or ad group alone shows nothing. A Pinterest ad PROMOTES AN EXISTING PIN, so pass pinId (post_to_pinterest returns one). Created PAUSED; if the parent ad group and campaign are both ACTIVE, creating this ACTIVE starts REAL AD SPEND immediately — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show what would begin serving) before sending confirm:true. Pinterest reviews ads: the read-back reports the review status and any rejection reason, and a REJECTED ad never serves until it is fixed.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       adGroupId: z.string().describe('the ad group this ad lives in'),
       ...pinAdShape,
       status: z.enum(['ACTIVE', 'PAUSED', 'DRAFT']).optional().describe('default PAUSED'),
@@ -24460,7 +24595,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Pinterest ad group',
     description: 'EDIT an existing Pinterest ad group in place — its name, bid, budget, pacing, placement and, above all, its TARGETING, so a mistyped bid or a missing country is fixed in place rather than by rebuilding the tree (PINTEREST HAS NO DELETE, so every rebuild leaves a permanent archived shell behind). This is a PARTIAL edit — a field you do not name is left exactly as Pinterest has it, so send only what changes, and never re-send everything you just read (that would overwrite a concurrent edit). targetingSpec is the exception: it REPLACES the whole targeting object, so include every criterion you still want. IT DOES NOT CHANGE STATUS — set_pinterest_ads_status owns ACTIVE / PAUSED / ARCHIVED, and passing status here is refused by name. Changing the bid, the budget, or which campaign it spends from WHILE IT IS LIVE moves real money on the next auction: show the user the exact new value, get an explicit yes, then pass confirm:true. Pinterest refuses targetingTemplateIds alongside targetingSpec / trackingUrls / autoTargeting / placementGroup, which is refused here naming the conflicting pair. The ad group is READ BACK from Pinterest afterwards and the note describes what Pinterest actually stored — print it verbatim. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       adGroupId: z.string().describe('the ad group to edit'),
       status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED', 'DRAFT']).optional().describe('REFUSED HERE ON PURPOSE — use set_pinterest_ads_status, which confirm-gates real spend and Pinterest’s archive-as-delete'),
       name: z.string().optional().describe('new ad group name'),
@@ -24488,7 +24623,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Pinterest ad',
     description: 'EDIT an existing Pinterest ad in place — its name, DESTINATION URL, creative type, tracking URLs, deep links, lead form, or which ad group it sits in. A PARTIAL edit: a field you do not name is left exactly as Pinterest has it. THE PIN CANNOT BE SWAPPED ON A REAL AD — Pinterest documents pinId as updatable "only for draft ads", so to promote a different Pin create a new ad in the same ad group with create_pinterest_ads_ad and archive this one; that is refused up front with the way through rather than after Pinterest rejects it. IT DOES NOT CHANGE STATUS — set_pinterest_ads_status owns ACTIVE / PAUSED / ARCHIVED, and passing status here is refused by name. EDITING AN AD SENDS IT BACK THROUGH PINTEREST\u2019S REVIEW: the read-back reports the review status and says so when it moved, and an ad in review is NOT serving — never report an edited ad as live on the strength of the edit succeeding. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       adId: z.string().describe('the ad to edit'),
       status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED', 'DRAFT']).optional().describe('REFUSED HERE ON PURPOSE — use set_pinterest_ads_status, which confirm-gates real spend and Pinterest’s archive-as-delete'),
       name: z.string().optional().describe('new ad name'),
@@ -24514,7 +24649,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Set a Pinterest campaign budget',
     description: 'Change a Pinterest campaign’s budget — a DAILY cap or a LIFETIME cap, in the ad account’s currency. Pinterest allows only one of the two per campaign, so passing both is refused rather than silently picking one. Raising it on a LIVE (ACTIVE) campaign increases real spend immediately — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show the campaign name and the new amount) before sending confirm:true. Read back after the change.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       campaignId: z.string().describe('the campaign whose budget changes'),
       dailyBudget: z.number().optional().describe('daily cap in the ad account currency; use one budget type per campaign'),
       lifetimeBudget: z.number().optional().describe('lifetime cap in the ad account currency; use instead of dailyBudget'),
@@ -24527,7 +24662,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Activate, pause or archive a Pinterest campaign / ad group / ad',
     description: 'Turn a Pinterest campaign, AD GROUP or AD on (ACTIVE) or off (PAUSED) — and, because Pinterest has NO DELETE anywhere in its API, this is also the only way to retire one (ARCHIVED). Pass level:"campaign" + campaignId, level:"adGroup" + adGroupId, or level:"ad" + adId. ACTIVATING STARTS REAL AD SPEND and ARCHIVING is effectively a delete, so both need confirm:true. To ARCHIVE, show the user exactly what goes and get an explicit yes first; to ACTIVATE, follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show the campaign name and daily budget) before sending confirm:true. Pausing is always safe. The resulting status is READ BACK from Pinterest before you are told it took.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id, from list_pinterest_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_pinterest_ads_campaigns'),
       level: z.enum(['campaign', 'adGroup', 'ad']).optional().describe('what to change — default campaign'),
       campaignId: z.string().optional().describe('campaign id to change; use with level campaign'),
       adGroupId: z.string().optional().describe('ad group id to change; use with level adGroup'),
@@ -24547,14 +24682,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Archive (Pinterest’s delete) a campaign / ad group / ad',
     description: 'Retire a Pinterest campaign, ad group or ad. PINTEREST API v5 HAS NO DELETE for any of the three — ARCHIVED is its terminal state, and Pinterest’s own campaign docs call an archived campaign "deleted" and say reversing it means filing a ticket with their customer ops team, so there is no un-archive you or the user can call. Say ARCHIVED, not "deleted": the object stays on the account with its reporting history and simply drops out of the default list view. Pass level:"campaign" + campaignId, level:"adGroup" + adGroupId, or level:"ad" + adId. CALL IT WITHOUT confirm FIRST — nothing is archived and you get the object’s real name, status and child count read live from Pinterest; show the user exactly that. A target with children or live delivery additionally needs confirmName (its exact name) and confirmChildren (the count from that read-back). PAUSING is fully reversible — offer it first whenever the user only wants delivery to stop. Pinterest documents no cascade, so archive the children yourself if they should stop too.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Pinterest ad account id — omit to use the single shared account'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       level: z.enum(['campaign', 'adGroup', 'ad']).optional().describe('what to archive — default campaign'),
       campaignId: z.string().optional().describe('campaign id to archive; used with level:"campaign"'),
       adGroupId: z.string().optional().describe('ad group id to archive; used with level:"adGroup"'),
       adId: z.string().optional().describe('ad id to archive; used with level:"ad"'),
       confirm: z.boolean().optional().describe('REQUIRED true — archiving is not self-service reversible'),
       confirmName: z.string().optional().describe('the object’s EXACT name, required when it has children or is live'),
-      confirmChildren: z.number().optional().describe('the exact number of children reported by the unconfirmed call, required when it has any'),
+      confirmChildren: z.number().optional().describe('exact child count the unconfirmed call reported; required when it has any'),
     },
     outputSchema: { ok: z.boolean().optional(), level: z.string().optional(), id: z.string().optional(), archived: z.boolean().optional(), verdict: z.string().optional(), blastRadius: z.record(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -24563,10 +24698,10 @@ function buildTools(rawServer, opts = {}, sink = null) {
     return ok(d.note, d);
   }));
 
-  const pinAcct = z.string().optional().describe('Pinterest ad account id — omit to use the single shared account');
+  const pinAcct = z.string().optional().describe('omit if only one is shared');
   server.registerTool('list_pinterest_ads_conversion_tags', {
     title: 'List Pinterest conversion tags',
-    description: 'Read the brand’s Pinterest CONVERSION TAGS — the Pinterest tag a WEB_CONVERSION or SALES campaign optimises on. view:"all" (default) lists every tag with status, when it last fired (a tag that has NEVER fired is not installed) and its code snippet; conversionTagId reads one tag in full; view:"ocpm_eligible" lists the (tag, event) pairs a conversion ad group can OPTIMISE for — put one in create_pinterest_ads_ad_group’s optimizationGoalMetadata as {"conversion_tag_v3_goal_metadata":{"conversion_event":…,"conversion_tag_id":…}}; view:"page_visit" lists page-visit events. Read-only, 0 credits.',
+    description: 'Read the brand’s Pinterest CONVERSION TAGS — the Pinterest tag a WEB_CONVERSION or SALES campaign optimises on. view:"all" (default) lists every tag with status, when it last fired (a tag that has NEVER fired is not installed) and its code snippet; conversionTagId reads one tag in full; view:"ocpm_eligible" lists the (tag, event) pairs a conversion ad group can OPTIMISE for — put one in create_pinterest_ads_ad_group’s optimizationGoalMetadata as {"conversion_tag_v3_goal_metadata":{"conversion_event":…,"conversion_tag_id":…}}; view:"page_visit" lists page-visit events. Read-only, free.',
     inputSchema: { adAccountId: pinAcct, conversionTagId: z.string().optional().describe('read one tag in full — code snippet and enhanced-match config'), view: z.enum(['all', 'ocpm_eligible', 'page_visit']).optional().describe('all (default) lists tags; ocpm_eligible lists (tag, event) goals; page_visit lists page-visit events'), includeDeleted: z.boolean().optional().describe('true also includes deleted tags in the list') },
     outputSchema: { ok: z.boolean().optional(), view: z.string().optional(), count: z.number().optional(), tags: z.array(z.any()).optional(), eligible: z.array(z.any()).optional(), pageVisit: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24602,7 +24737,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/pinterest/conversions', a); return ok(d.note, d); }));
   server.registerTool('list_pinterest_ads_audiences', {
     title: 'List Pinterest audiences and customer lists',
-    description: 'List the Pinterest AUDIENCES on the ad account (what:"audiences", default) or its CUSTOMER LISTS (what:"customer_lists"), or read one by audienceId / customerListId. An audience id is what an ad group’s targetingSpec takes as {"AUDIENCE_INCLUDE":[id]} (retarget) or AUDIENCE_EXCLUDE (suppress). READY delivers; TOO_SMALL (under 100 people) never does. ownership:"RECEIVED" lists audiences shared with this account. Read-only, 0 credits.',
+    description: 'List the Pinterest AUDIENCES on the ad account (what:"audiences", default) or its CUSTOMER LISTS (what:"customer_lists"), or read one by audienceId / customerListId. An audience id is what an ad group’s targetingSpec takes as {"AUDIENCE_INCLUDE":[id]} (retarget) or AUDIENCE_EXCLUDE (suppress). READY delivers; TOO_SMALL (under 100 people) never does. ownership:"RECEIVED" lists audiences shared with this account. Read-only, free.',
     inputSchema: { adAccountId: pinAcct, what: z.enum(['audiences', 'customer_lists']).optional().describe('audiences (default) or customer_lists'), audienceId: z.string().optional().describe('read one audience in full by its id'), customerListId: z.string().optional().describe('read one customer list in full by its id'), ownership: z.enum(['OWNED', 'RECEIVED']).optional().describe('OWNED or RECEIVED; RECEIVED lists audiences shared with this account') },
     outputSchema: { ok: z.boolean().optional(), what: z.string().optional(), count: z.number().optional(), audiences: z.array(z.any()).optional(), customerLists: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24661,7 +24796,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   const pinKeywordList = z.array(z.object({ value: z.string().describe('the search words, up to 120 characters'), matchType: z.enum(['BROAD', 'PHRASE', 'EXACT', 'EXACT_NEGATIVE', 'PHRASE_NEGATIVE', 'BROAD_NEGATIVE']).optional().describe('default BROAD; a campaign takes only the _NEGATIVE types') }));
   server.registerTool('list_pinterest_ads_keywords', {
     title: 'List Pinterest ad keywords',
-    description: 'Read the KEYWORDS on a Pinterest ad group or campaign: the searches a SEARCH placement serves on, each with its match type. Pass adGroupId or campaignId (neither lists the account’s own negative keywords). Read-only, 0 credits.',
+    description: 'Read the KEYWORDS on a Pinterest ad group or campaign: the searches a SEARCH placement serves on, each with its match type. Pass adGroupId or campaignId (neither lists the account’s own negative keywords). Read-only, free.',
     inputSchema: { adAccountId: pinAcct, adGroupId: z.string().optional().describe('the ad group'), campaignId: z.string().optional().describe('the campaign'), matchTypes: z.array(z.enum(['BROAD', 'PHRASE', 'EXACT', 'EXACT_NEGATIVE', 'PHRASE_NEGATIVE', 'BROAD_NEGATIVE'])).optional().describe('only these match types'), bookmark: z.string().optional().describe('the next page, from the last reply') },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), keywords: z.array(z.any()).optional(), bookmark: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24675,7 +24810,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/pinterest/ads-keywords', a); return ok(d.note, d); }));
   server.registerTool('pinterest_ads_audience_size', {
     title: 'Pinterest audience size',
-    description: 'Estimate how many people a Pinterest ad group’s targeting can reach per month, before spending. Pass targetingSpec (e.g. {"LOCATION":["US"],"AGE_BUCKET":["25-34"]}), keywords and/or productGroupIds. A range from Pinterest’s historical data, not a promise. Read-only, 0 credits.',
+    description: 'Estimate how many people a Pinterest ad group’s targeting can reach per month, before spending. Pass targetingSpec (e.g. {"LOCATION":["US"],"AGE_BUCKET":["25-34"]}), keywords and/or productGroupIds. A range from Pinterest’s historical data, not a promise. Read-only, free.',
     inputSchema: { adAccountId: pinAcct, targetingSpec: z.record(z.any()).optional().describe('Pinterest targeting object, the same one an ad group takes'), keywords: pinKeywordList.optional().describe('keywords to size'), placementGroup: z.enum(['ALL', 'SEARCH', 'BROWSE', 'OTHER']).optional().describe('default ALL'), autoTargetingEnabled: z.boolean().optional().describe('default true at Pinterest'), creativeTypes: z.array(z.string()).optional().describe('e.g. REGULAR, VIDEO, SHOPPING'), productGroupIds: z.array(z.string()).optional().describe('product groups to size') },
     outputSchema: { ok: z.boolean().optional(), lower: z.number().nullable().optional(), upper: z.number().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24693,7 +24828,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/pinterest/ads-bulk', a); return ok(d.note, d); }));
   server.registerTool('pinterest_ads_account_data', {
     title: 'Pinterest ad-account data',
-    description: 'Read Pinterest ad-account data. what: conversion_eqs (Event Quality Score of the conversion signals; lookback 1d or 14d, optional sourcePlatform, ingestionSource), metrics_ready_state (whether a date’s numbers are final; date YYYY-MM-DD), report_templates, promotions, targeting_templates. Read-only, 0 credits.',
+    description: 'Read Pinterest ad-account data. what: conversion_eqs (Event Quality Score of the conversion signals; lookback 1d or 14d, optional sourcePlatform, ingestionSource), metrics_ready_state (whether a date’s numbers are final; date YYYY-MM-DD), report_templates, promotions, targeting_templates. Read-only, free.',
     inputSchema: { adAccountId: pinAcct, what: z.enum(['conversion_eqs', 'metrics_ready_state', 'report_templates', 'promotions', 'targeting_templates']).describe('which data'), lookback: z.enum(['1d', '14d']).optional().describe('conversion_eqs: default 14d'), sourcePlatform: z.string().optional().describe('conversion_eqs: e.g. WEB'), ingestionSource: z.string().optional().describe('conversion_eqs: e.g. TAG, CONVERSIONS_API'), date: z.string().optional().describe('metrics_ready_state: YYYY-MM-DD'), searchQuery: z.string().optional().describe('targeting_templates: by name'), includeSizing: z.boolean().optional().describe('targeting_templates: add the audience size'), bookmark: z.string().optional().describe('the next page, from the last reply') },
     outputSchema: { ok: z.boolean().optional(), what: z.string().optional(), count: z.number().optional(), rows: z.array(z.any()).optional(), state: z.any().optional(), score: z.any().optional(), bookmark: z.string().nullable().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24721,7 +24856,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiPost('/api/pinterest/ads-report-template', a); return ok(d.note, d); }));
   server.registerTool('pinterest_ads_keyword_ideas', {
     title: 'Pinterest keyword ideas',
-    description: 'Pinterest KEYWORD RESEARCH through the Pinterest Ads connection. mode:"related" (default): terms related to each of your terms ("workout" -> "yoga workout", "workout motivation"); mode:"suggested": popular searches that BEGIN with the term; mode:"metrics": Pinterest-wide search volume for up to 2,000 keywords in one country. Feeds ad-group KEYWORD targeting and Pin titles. Read-only, 0 credits.',
+    description: 'Pinterest KEYWORD RESEARCH through the Pinterest Ads connection. mode:"related" (default): terms related to each of your terms ("workout" -> "yoga workout", "workout motivation"); mode:"suggested": popular searches that BEGIN with the term; mode:"metrics": Pinterest-wide search volume for up to 2,000 keywords in one country. Feeds ad-group KEYWORD targeting and Pin titles. Read-only, free.',
     inputSchema: { adAccountId: pinAcct, mode: z.enum(['related', 'suggested', 'metrics']).optional().describe('related (default), suggested (searches that begin with the term) or metrics (search volume)'), terms: z.array(z.string()).describe('keywords or seed terms; suggested mode uses the first one only'), limit: z.number().optional().describe('suggested: 1–10'), countryCode: z.string().optional().describe('metrics: two-letter country, default US') },
     outputSchema: { ok: z.boolean().optional(), mode: z.string().optional(), count: z.number().optional(), groups: z.array(z.any()).optional(), terms: z.array(z.any()).optional(), keywords: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24731,7 +24866,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('list_pinterest_ads_product_group_promotions', {
     title: 'List Pinterest product-group promotions',
-    description: 'List the PRODUCT GROUPS being promoted in one Pinterest Shopping ad group — Pinterest lists them per ad group, so adGroupId is required — with status and bid. A CATALOG_SALES ad group with none has no products to serve. Read-only, 0 credits.',
+    description: 'List the PRODUCT GROUPS being promoted in one Pinterest Shopping ad group — Pinterest lists them per ad group, so adGroupId is required — with status and bid. A CATALOG_SALES ad group with none has no products to serve. Read-only, free.',
     inputSchema: { adAccountId: pinAcct, adGroupId: z.string().describe('Shopping ad group whose product-group promotions to list') },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), promotions: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -24783,7 +24918,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Reddit ads performance report',
     description: 'Performance for a Reddit ad account — impressions, clicks, spend, CTR, CPC, eCPM, reach and any of Reddit’s ~450 metric fields, optionally broken down by campaign, ad group, ad, date, hour, community, country, gender, interest, keyword, placement and more. Money comes back in WHOLE UNITS of the ad account’s currency (Reddit reports micro-currency; the conversion is done for you) — and that currency is not necessarily dollars, so check the account. Reddit only accepts HOURLY window boundaries; plain YYYY-MM-DD dates are accepted here and snapped for you. A report with ZERO rows genuinely means nothing delivered in that window — say exactly that and never present zeros as measured performance. ONE DATED LIMIT WORTH PLANNING AROUND: from 2026-12-08 Reddit caps the HOUR breakdown at windows of 7 DAYS OR FEWER and answers 400 beyond that. Hermoso warns before that date and refuses after it rather than relaying a bare vendor 400 — for a longer stretch, run one report per <=7-day window, or use the DATE breakdown for a daily series over the whole period. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       since: z.string().optional().describe('YYYY-MM-DD or full ISO timestamp, default 30 days ago'),
       until: z.string().optional().describe('YYYY-MM-DD or full ISO timestamp, default today'),
       fields: z.array(z.string()).optional().describe('Reddit metric names, UPPER_SNAKE (IMPRESSIONS, CLICKS, SPEND, CTR, CPC, ECPM, REACH, FREQUENCY, CONVERSION_ROAS, VIDEO_WATCHED_100_PERCENT, CONVERSION_PURCHASE_TOTAL_VALUE…). Omit for a sensible default set; if you name one Reddit does not know, its error lists every valid value.'),
@@ -24800,7 +24935,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_reddit_ads_profiles', {
     title: 'List the Reddit profiles an ad account can publish as',
     description: 'List the Reddit PROFILES attached to an ad account. A Reddit ad promotes a POST, and every post is published AS one of these profiles — so this is the first call in any Reddit creative build, and its id is what create_reddit_ads_post needs. If it comes back empty, the ad account has no profile attached and nothing can be advertised from it yet. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared') },
     outputSchema: { adAccountId: z.string().optional(), count: z.number().optional(), profiles: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -24811,7 +24946,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Resolve Reddit targeting: communities, keywords, geos, interests, devices, carriers, languages',
     description: 'Look up the exact values Reddit ad-group targeting expects, so none of them has to be guessed. kind:"communities" searches subreddits by keyword and returns each one’s NAME plus its subscriber count — targeting wants the bare name ("running"), NOT the t5_ id and NOT "r/running". kind:"community_suggestions" asks Reddit which communities fit some topics (query, comma-separated) and/or a websiteUrl — the best way to widen reach. kind:"keywords" turns seed terms (keywords, or query comma-separated) into Reddit’s keyword suggestions WITH MONTHLY VIEWS, sorted biggest first — also a quick read on what Reddit is talking about. kind:"keyword_check" asks Reddit whether keywords are targetable under its brand-safety rules; leave the unsafe ones out of targeting.keywords. kind:"geolocations" lists targetable places (pass country like US, or a city search) — targeting accepts a country code or one of the returned ids. kind:"interests" lists Reddit’s interest taxonomy — targeting wants the id ("pets_v3"). kind:"devices" / "carriers" / "languages" list what targeting.devices / carriers (e.g. VERIZON_US) / languages (e.g. EN) take; "third_party_audiences" lists partner data segments with their size and CPM data cost. Read-only, free. Use this before create_reddit_ads_ad_group rather than inventing a value.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       kind: z.enum(['communities', 'community_suggestions', 'keywords', 'keyword_check', 'geolocations', 'interests', 'devices', 'carriers', 'languages', 'third_party_audiences']).optional().describe('default communities'),
       query: z.string().optional().describe('keyword — required for communities; topics for community_suggestions; seeds for keywords; filters interests / devices / carriers / languages; searches cities for geolocations'),
       keywords: z.array(z.string()).optional().describe('keywords / keyword_check: the terms (up to 1,000, each ≤100 characters)'),
@@ -24830,7 +24965,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Forecast Reddit audience size and delivery',
     description: 'Ask Reddit how big a targeting set is and roughly what a budget would buy — total reachable audience, the targeted slice, and estimated impressions, clicks and reach. Free, creates nothing, spends nothing, so run it BEFORE building an ad group to sanity-check targeting that may be far too narrow or far too broad. Budget is an ordinary amount in the ad account’s currency. These are Reddit’s estimates, not a guarantee — say so when reporting them.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       budget: z.number().describe('budget in the ad account’s currency (not micro-currency — the conversion is handled)'),
       objective: z.enum(['APP_INSTALLS', 'BRAND_AWARENESS', 'CATALOG_SALES', 'CLICKS', 'CONVERSIONS', 'IMPRESSIONS', 'LEAD_GENERATION', 'SALES', 'VIDEO_VIEWABLE_IMPRESSIONS']).optional().describe('default CLICKS'),
       goalType: z.enum(['DAILY_SPEND', 'LIFETIME_SPEND']).optional().describe('DAILY_SPEND or LIFETIME_SPEND; LIFETIME_SPEND needs endTime'),
@@ -24851,7 +24986,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Forecast a Reddit campaign plan',
     description: 'Reddit Campaign Planner’s forecast for a proposed campaign: the audience, projected reach, impressions, clicks, frequency and CPM/CPC/CPV for this budget, and a curve of reach at ten budgets to compare. Creates nothing and spends nothing. Use reddit_ads_forecast for a quick audience size. Reddit allows 30 of these a minute. These are Reddit’s estimates, not a guarantee, and they reserve nothing; say so, and keep each result beside the inputs that made it.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       objective: z.enum(['APP_INSTALLS', 'BRAND_AWARENESS', 'CATALOG_SALES', 'CLICKS', 'CONVERSIONS', 'IMPRESSIONS', 'LEAD_GENERATION', 'SALES', 'VIDEO_VIEWABLE_IMPRESSIONS']).describe('campaign objective'),
       goalType: z.enum(['DAILY_SPEND', 'LIFETIME_SPEND']).describe('whether budget is per day or for the whole plan'),
       budget: z.number().describe('budget in the ad account’s currency (not micro-currency)'),
@@ -24873,7 +25008,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Ask Reddit what to bid',
     description: 'Reddit’s own suggested bid for a given objective, bid type and targeting — a median, a sensible range, and the hard floor below which Reddit will not accept a bid. Amounts come back in the ad account’s currency. Free, creates nothing. Use it to pick bidAmount for create_reddit_ads_ad_group instead of guessing a number that either never wins an auction or overpays.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       budget: z.number().describe('budget in the ad account’s currency'),
       objective: z.enum(['APP_INSTALLS', 'BRAND_AWARENESS', 'CATALOG_SALES', 'CLICKS', 'CONVERSIONS', 'IMPRESSIONS', 'LEAD_GENERATION', 'SALES', 'VIDEO_VIEWABLE_IMPRESSIONS']).optional().describe('default CLICKS'),
       bidType: z.enum(['CPC', 'CPM', 'CPV', 'CPV6', 'CPV15']).optional().describe('default CPC — must fit the campaign objective'),
@@ -24894,7 +25029,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Check Reddit Target Cost eligibility',
     description: 'Does this Reddit ad account qualify for Target Cost (bidStrategy TARGET_CPX)? Reddit retires Cost Cap (MAXIMIZE_VOLUME) on SALES, CONVERSIONS, LEAD_GENERATION, APP_INSTALLS and CATALOG_SALES on 2027-02-10; Target Cost replaces it where eligible, otherwise use BIDLESS. Pass the planned objective for a specific answer. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       objective: z.enum(['APP_INSTALLS', 'BRAND_AWARENESS', 'CATALOG_SALES', 'CLICKS', 'CONVERSIONS', 'IMPRESSIONS', 'LEAD_GENERATION', 'SALES', 'VIDEO_VIEWABLE_IMPRESSIONS']).optional().describe('the campaign objective to check for, e.g. SALES'),
       optimizationGoal: z.string().optional().describe('e.g. PURCHASE, LEAD, SIGN_UP'),
       viewThroughConversionType: z.enum(['SEVEN_DAY_CLICKS', 'SEVEN_DAY_CLICKS_ONE_DAY_VIEW']).optional(),
@@ -24908,9 +25043,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('reddit_ads_optimization_score', {
     title: 'Reddit Ads optimization score',
-    description: 'Reddit’s own Optimization Score (0-100) for a Reddit ad account, plus the score of each campaign and the points each recommendation type could add. The ACCOUNT score is a spend-weighted average over RUNNING campaigns that have spent, not a forecast of clicks or revenue, and Reddit returns 100 when no campaign contributes, so a 100 on an account with nothing running is not a grade (the reply says so). CAMPAIGN scores cover saved campaigns, paused ones included: pass campaignIds, or omit them to score every campaign on the account (up to 100). For the recommendations themselves use reddit_ads_recommendations. Read-only, 0 credits.',
+    description: 'Reddit’s own Optimization Score (0-100) for a Reddit ad account, plus the score of each campaign and the points each recommendation type could add. The ACCOUNT score is a spend-weighted average over RUNNING campaigns that have spent, not a forecast of clicks or revenue, and Reddit returns 100 when no campaign contributes, so a 100 on an account with nothing running is not a grade (the reply says so). CAMPAIGN scores cover saved campaigns, paused ones included: pass campaignIds, or omit them to score every campaign on the account (up to 100). For the recommendations themselves use reddit_ads_recommendations. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       campaignIds: z.array(z.string()).optional().describe('campaigns to score, max 100; omit for every campaign on the account'),
     },
     outputSchema: { accountScore: z.number().nullable().optional(), scoreImpacts: z.array(z.any()).optional(), campaigns: z.array(z.any()).optional(), campaignsError: z.string().optional(), note: z.string().optional() },
@@ -24921,9 +25056,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('reddit_ads_recommendations', {
     title: 'What Reddit suggests changing on the ad account',
-    description: 'Reddit Ads’ own recommendations: what to change on campaigns, ad groups and ads (raise a budget or bid, expand targeting, add communities or keywords, use autobidding, trim a headline, set up a pixel or the Conversions API and more). Each row has the object it touches, Reddit’s headline and description, its `impact` (Reddit’s own type-specific estimate, passed through as written), the optimization-score points it could add, whether it can be applied over the API and, when it cannot, why. Without campaignIds this is Reddit’s ACCOUNT list, which only covers RUNNING campaigns with recorded spend, so an empty list there means no advice, not an optimal account. With campaignIds it reads those saved campaigns directly, paused ones included. dismissed:true lists the ones already dismissed. groupBy adds Reddit’s grouping by CAMPAIGN, AD_GROUP, AD or AD_ACCOUNT. SAY THIS WHEN REPORTING: many recommendations (budget, bid and targeting upsells) increase what the account buys. Read-only, 0 credits.',
+    description: 'Reddit Ads’ own recommendations: what to change on campaigns, ad groups and ads (raise a budget or bid, expand targeting, add communities or keywords, use autobidding, trim a headline, set up a pixel or the Conversions API and more). Each row has the object it touches, Reddit’s headline and description, its `impact` (Reddit’s own type-specific estimate, passed through as written), the optimization-score points it could add, whether it can be applied over the API and, when it cannot, why. Without campaignIds this is Reddit’s ACCOUNT list, which only covers RUNNING campaigns with recorded spend, so an empty list there means no advice, not an optimal account. With campaignIds it reads those saved campaigns directly, paused ones included. dismissed:true lists the ones already dismissed. groupBy adds Reddit’s grouping by CAMPAIGN, AD_GROUP, AD or AD_ACCOUNT. SAY THIS WHEN REPORTING: many recommendations (budget, bid and targeting upsells) increase what the account buys. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       campaignIds: z.array(z.string()).optional().describe('read these saved campaigns’ recommendations (max 100), paused ones included'),
       types: z.array(z.string()).optional().describe('keep only these recommendation types, e.g. UPSELL_BUDGET_SOV, EXPAND_TARGETING, USE_AUTOBIDDING'),
       entityType: z.enum(['AD_ACCOUNT', 'CAMPAIGN', 'AD_GROUP', 'AD']).optional().describe('with entityIds: only recommendations on these objects'),
@@ -24942,7 +25077,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Apply Reddit recommendations (spend-gated)',
     description: 'Apply Reddit Ads recommendations by id: the edit Reddit suggests (budget, bid, spend cap, bid strategy, schedule, targeting, name) is written to the campaign, ad group or ad and READ BACK. THIS CAN RAISE SPEND AND CHANGE WHO SEES THE ADS, live at the next auction, and there is no undo. Reddit has no apply endpoint of its own, so only recommendations whose suggestion is an edit can be applied; one that builds new objects, or that Reddit gave no change for, is refused with the reason. A suggestion that would ACTIVATE something or archive / delete it is refused too: those stay with set_reddit_ads_status and its own gates. confirm:true ALONE IS REFUSED. Call ONCE with no confirmation: nothing is applied, and you get every field it would change (current to suggested), the total money increase and Reddit’s own what-if score for each campaign. SHOW THAT TO THE USER, get an explicit yes, then call again with confirm:true, confirmCount:<n> and confirmSpendIncrease:<n>. Both numbers are recomputed from Reddit at that moment, so a recommendation withdrawn or an object edited since then is refused rather than applied unseen. If any id is no longer on offer, NOTHING is applied. dryRun:true previews without the gate. Pass the same campaignIds used to list them when they came from a campaign read. 0 credits to us; spend lands on the ad account.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       recommendationIds: z.array(z.string()).describe('ids from reddit_ads_recommendations, max 20. There is no "apply everything"'),
       campaignIds: z.array(z.string()).optional().describe('the campaignIds the recommendations were listed with, if any'),
       confirm: z.boolean().optional().describe('the user has SEEN the preview and said yes. Not sufficient alone'),
@@ -24957,7 +25092,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Dismiss Reddit recommendations',
     description: 'Dismiss Reddit Ads recommendations by id so Reddit stops offering them, or bring dismissed ones back with restore:true. It CANNOT SPEND and changes nothing about what the account runs, so it takes no confirmation: use it rather than applying something just to clear it. Reddit records a dismissal per object and recommendation type, and some types cannot be dismissed (Reddit says so). Optional reason (Reddit’s list) and details are passed to Reddit as feedback. The reply re-reads the list and says which ones are confirmed off it. Pass the same campaignIds used to list them when they came from a campaign read. 0 credits.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       recommendationIds: z.array(z.string()).describe('ids from reddit_ads_recommendations, max 100'),
       campaignIds: z.array(z.string()).optional().describe('the campaignIds the recommendations were listed with, if any'),
       restore: z.boolean().optional().describe('undo an earlier dismissal (ids from reddit_ads_recommendations with dismissed:true)'),
@@ -24971,7 +25106,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List a Reddit profile’s ad posts',
     description: 'List the POSTS on a Reddit profile — these are the creatives Reddit ads promote. Use it to find an existing post to advertise rather than creating a near-duplicate. Call list_reddit_ads_profiles first for redditProfileId. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       redditProfileId: z.string().describe('the Reddit profile id (t2_…) from list_reddit_ads_profiles'),
       type: z.enum(['TEXT', 'IMAGE', 'VIDEO', 'CAROUSEL']).optional().describe('TEXT, IMAGE, VIDEO or CAROUSEL; omit for all types'),
       limit: z.number().optional().describe('page size, 1-100, default 25'),
@@ -24986,7 +25121,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create the Reddit post an ad will promote',
     description: 'Create the CREATIVE for a Reddit ad. This is the step people skip: a Reddit ad has no creative of its own — it points at a post — so a campaign and ad group with no post behind them can never serve. Types are TEXT (headline + body), IMAGE, VIDEO and CAROUSEL (up to 6 images), and an IMAGE, VIDEO or CAROUSEL post can carry body text too. For image/video/carousel pass media[] with a PUBLIC mediaUrl; Reddit fetches and validates it itself (minimum 140×140), and a video also needs a thumbnailUrl. The destination for a click rides on the media entry’s destinationUrl, NOT on the ad. Reddit’s call-to-action values are human-readable strings with spaces and capitals — "Learn More", "Shop Now", "Sign Up" — not SCREAMING_SNAKE; the error lists all of them. The post is published on the profile immediately, so show the user the exact headline and body first. Reddit builds every post in the background: a TEXT post needs a body, an IMAGE post and every carousel card a destinationUrl. The answer is usually the post, and when Reddit is still building it the answer says pending with a jobId, so call this again with redditProfileId and that jobId (never re-send the post, which would make a second one). Or promote one of your existing Reddit posts as an ad instead of writing a new one: pass promotePostId (its t3_… id) and this builds Reddit’s promoted-post creative for it — the ad then shows the ORIGINAL post with its own title, so no body, media or textFormat. Reddit’s rules: only SFW posts in public communities can be promoted, and comments cannot be enabled on the promoted creative; Reddit says voting and comments are off only when the post is seen through the ad and the original post itself is unchanged. Optionally add destinationUrl (+ callToAction) for where a click on the title goes. The answer’s id is the creative to pass to create_reddit_ads_ad as postId.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       redditProfileId: z.string().describe('the Reddit profile id (t2_…) to publish as — from list_reddit_ads_profiles'),
       promotePostId: z.string().optional().describe('PROMOTE an existing Reddit post: its id (t3_…). Builds a promoted-post creative; body, media and textFormat must be omitted. Only SFW posts in public communities can be promoted.'),
       destinationUrl: z.string().optional().describe('promotePostId only: where a click on the title goes (the comments entry still opens the original post)'),
@@ -25017,7 +25152,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Turn comments on or off on a Reddit ad post',
     description: 'Turn comments ON or OFF on an existing Reddit ad post. THAT IS THE ONLY EDIT REDDIT ALLOWS: its post-update schema permits exactly one field, `allow_comments`, and REQUIRES it — headline and body both answer “Additional fields not permitted” once a post is published. So a copy change is not an edit at all: create a new post with create_reddit_ads_post and point the ad at it with update_reddit_ads_ad, or fix the wording in Reddit’s Ads Manager. Never promise to reword a live post. A REDDIT AD POST CANNOT BE REMOVED THROUGH THE API AT ALL: Reddit publishes no delete endpoint for one and its update schema has no status, archived or deleted field, so creating one is a one-way door and the only way to take it down is Reddit’s Ads Manager. Say that plainly rather than offering to delete it. Turning comments off is publicly visible on a post people may already be replying to, so confirm it with the user first.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       postId: z.string().describe('the post id (t3_…)'),
       allowComments: z.boolean().describe('REQUIRED — Reddit demands allow_comments on every post update, and it is the only field it permits'),
     },
@@ -25032,7 +25167,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Create the top tier of a Reddit ad — the campaign, which sets the OBJECTIVE everything under it optimises toward and (optionally) a lifetime spend cap. ALWAYS created PAUSED, with no override; it spends nothing until set_reddit_ads_status(confirm:true). Pick the objective deliberately, because the ad group\u2019s bid type has to match it and it cannot be changed afterwards: CLICKS is Reddit\u2019s name for traffic to a website (there is no TRAFFIC), CONVERSIONS optimises toward pixel events and needs a working pixel, LEAD_GENERATION optimises toward LEAD / SIGN_UP pixel events (Reddit retired onsite lead forms), IMPRESSIONS and VIDEO_VIEWABLE_IMPRESSIONS buy reach, APP_INSTALLS and CATALOG_SALES are for apps and product feeds. Reddit\u2019s NEW names (since 2026-09-21) are accepted too: BRAND_AWARENESS (= IMPRESSIONS / VIDEO_VIEWABLE_IMPRESSIONS) and SALES (= CONVERSIONS, or CATALOG_SALES when useCatalog is true); Reddit rolls them out per account, so an account without them yet answers with Reddit\u2019s own refusal \u2014 use the legacy name then. A campaign on its own can never serve: create an ad group under it, then an ad pointing at a post. The result is read back from Reddit.',
     inputSchema: {
       adAccountId: z.string().optional().describe('Reddit ad account id (a2_\u2026) \u2014 omit when only one is shared'),
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       objective: z.enum(['APP_INSTALLS', 'BRAND_AWARENESS', 'CATALOG_SALES', 'CLICKS', 'CONVERSIONS', 'IMPRESSIONS', 'LEAD_GENERATION', 'SALES', 'VIDEO_VIEWABLE_IMPRESSIONS']).optional().describe('default CLICKS \u2014 which is what Reddit calls website traffic'),
       spendCapCents: z.number().optional().describe('lifetime spend ceiling for the whole campaign, in minor units of the ad account\u2019s currency; Reddit\u2019s minimum is 10000 (100.00), so leave it out for a smaller test and let the ad group budget limit spend'),
       useCatalog: z.boolean().optional().describe('SALES only: true makes it a product-catalog campaign (the new spelling of CATALOG_SALES) \u2014 every ad group under it must then use a catalog (create_reddit_ads_ad_group with productSetId + shoppingType; list_reddit_ads_catalogs gives the product set ids, create_reddit_ads_catalog / create_reddit_ads_product_set make them). Frozen once created'),
@@ -25063,9 +25198,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Reddit ad group (targeting, budget, bidding, schedule)',
     description: 'Create an ad group under an existing Reddit campaign — this is the tier that holds the budget, the bid and ALL the targeting. ALWAYS created PAUSED; it spends nothing until set_reddit_ads_status(confirm:true). Reddit refuses the create unless it has: a bidType, a bidStrategy, a startTime, a budget with its goalType, a bidAmount whenever the bid type is a paid rate, and a conversion pixel (resolved automatically when the ad account has exactly one). THE BID TYPE MUST FIT THE CAMPAIGN’S OBJECTIVE — a CLICKS campaign takes CPC and refuses CPM, a SALES campaign (Reddit\u2019s new name for conversions) asked for CPM; Reddit’s error says which. Money is ordinary amounts in the ad account’s currency (micro-currency is handled for you). Resolve community names and interest ids with search_reddit_ads_targeting first, and consider reddit_ads_forecast + reddit_ads_bid_suggestion before committing. Everything is READ BACK from Reddit before you are told it exists — print the returned note verbatim.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       campaignId: z.string().describe('the campaign this ad group belongs to'),
-      name: z.string().optional().describe('ad group name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       budget: z.number().optional().describe('budget in the ad account’s currency, paired with goalType — required, EXCEPT under a campaign-budget-optimization campaign, where the budget lives on the campaign and must be left off'),
       goalType: z.enum(['DAILY_SPEND', 'LIFETIME_SPEND']).optional().describe('default DAILY_SPEND; under a CBO campaign it is taken from the campaign'),
       bidType: z.enum(['CPC', 'CPM', 'CPV', 'CPV6', 'CPV15']).optional().describe('required — must fit the campaign objective, CLICKS campaigns take CPC; under a CBO campaign it is taken from the campaign'),
@@ -25117,7 +25252,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Reddit ad group',
     description: 'Change an existing Reddit ad group’s name, budget, bid, schedule dates or targeting (its goal type is fixed at creation). Budget and bid are ordinary amounts in the ad account’s currency. Targeting MERGES KEY BY KEY, and it is NOT a wholesale replace: a key you send replaces that whole list, a key you LEAVE OUT is kept exactly as it was, and an explicit empty array (geolocations: []) is the only way to clear one. So passing just {communities:[…]} does NOT drop an existing geo or interest filter on an ad group that holds the budget — name every key you want gone. This does NOT activate or pause anything; use set_reddit_ads_status for that. The result is read back from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       adGroupId: z.string().describe('id of the ad group to edit'),
       name: z.string().optional().describe('new ad group name'),
       budget: z.number().optional().describe('new budget in the ad account currency'),
@@ -25143,7 +25278,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Reddit ad',
     description: 'Create the ad itself — the object that binds a POST (the creative) to an AD GROUP (the targeting and budget). Create the post first with create_reddit_ads_post and pass its id as postId; without a post there is nothing to show. A CATALOG ad (an ad group with a productSetId under a SALES useCatalog campaign) has no post: pass shoppingCreative (headline, callToAction, optional destinationUrl, secondLineCta PRICE/DESCRIPTION, dpaCarouselMode, heroCard for a collection ad) plus redditProfileId, and optionally up to 6 productIds to feature. ALWAYS created PAUSED, and Reddit additionally has to APPROVE it, so a fresh ad reports effective status PENDING_APPROVAL — report that rather than calling it live. UTMs: clickUrlQueryParameters ({"utm_source":"reddit","utm_campaign":"{{CAMPAIGN_ID}}"} — Reddit macros allowed, ≤14) are appended to the click URL by Reddit — Reddit allows that list only on some campaigns and otherwise refuses “URL Parameters cannot be added to this campaign”; then write the parameters into clickUrl itself. PREVIEW: previewDays (1-30) asks Reddit for a preview link, read back as previewUrl (the very first time, Reddit wants the test URL generated once in Ads Manager — the reply says so). GOTCHA: a TEXT ("free form") post’s ad may not carry clickUrl at all — Reddit refuses it. The click destination for image and link ads lives on the POST’s media destinationUrl, not here.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       adGroupId: z.string().describe('the ad group whose targeting and budget this ad runs under'),
       name: z.string().optional().describe('ad name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       postId: z.string().optional().describe('the post to promote (t3_…) from create_reddit_ads_post or list_reddit_ads_posts — required except for a catalog ad built from shoppingCreative'),
@@ -25173,7 +25308,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Build a Reddit Max campaign (paused)',
     description: 'Build a Reddit MAX campaign in one call: an automated campaign (campaign budget optimization, automatic bidding), its one automated ad group (seed targeting) and its one template ad, from which Reddit GENERATES the ads out of your creative-library assets. ALL CREATED PAUSED: nothing spends until the user approves and set_reddit_ads_status(confirm:true) runs on the campaign, the ad group and the template ad. Before calling, upload at least 3 HEADLINE and 2 IMAGE or VIDEO assets with upload_reddit_ads_assets (5 to 45 in total, all ACTIVE) and pass their ids, and take redditProfileId from list_reddit_ads_profiles. Every asset is read and counted by type before anything is created. Objectives: CLICKS, SALES, LEAD_GENERATION, APP_INSTALLS (and the legacy CONVERSIONS, Reddit’s old name for SALES). spendCap puts a lifetime ceiling on a DAILY_SPEND campaign. Bid strategies: BIDLESS (default, Lowest Cost), TARGET_CPX (Target Cost, needs bidAmount), MAXIMIZE_VOLUME (Cost Cap — Reddit retires it for every Max objective except CLICKS on 2027-02-10). MAXIMIZE_VALUE and TARGET_ROAS cannot be set: Reddit exposes them only as read-only values. If a later step fails, what this call created is ARCHIVED and the reply says so. The reply says whether Reddit finished generating the ads (materialization); poll with get_reddit_ads_max_template.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       name: z.string().optional().describe('campaign name, 3 to 500 characters; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       objective: z.enum(['CLICKS', 'SALES', 'LEAD_GENERATION', 'APP_INSTALLS', 'CONVERSIONS']).optional().describe('default CLICKS; CONVERSIONS is the legacy name of SALES'),
       budget: z.number().describe('campaign budget in the ad account’s currency (a Max budget lives on the campaign)'),
@@ -25222,14 +25357,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('get_reddit_ads_max_template', {
     title: 'Read a Reddit Max template ad',
     description: 'Read a Reddit Max template ad: its status, its assets, its destination and whether Reddit has finished generating ads from it (materialization SUCCESS, PARTIAL or FAILED with Reddit’s reasons, or still generating). Poll this after create_reddit_ads_max_campaign or update_reddit_ads_max_template. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'), adId: z.string().describe('the template ad id') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'), adId: z.string().describe('the template ad id') },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/reddit-ads/max-template', a); return ok(d.note, d); }));
   server.registerTool('update_reddit_ads_max_template', {
     title: 'Edit a Reddit Max template ad',
     description: 'Change a Reddit Max template ad: its assets (5 to 45 ACTIVE, at least 3 HEADLINE and 2 IMAGE or VIDEO, read and counted before anything is sent), thumbnails, destination URL, supplementary text, user-generated content enrollment or name. The reply is the template read back, including whether Reddit regenerated the ads. Pausing, activating or archiving it is set_reddit_ads_status.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       adId: z.string().describe('template ad id, from create_reddit_ads_max_campaign'),
       name: z.string().optional().describe('new template ad name'),
       assetIds: z.array(z.string()).optional().describe('REPLACES the template’s assets'),
@@ -25245,7 +25380,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Reddit ad',
     description: 'Edit a Reddit ad, including a LIVE one: rename it, point it at a different post, change its click url, set or clear its UTM / tracking parameters (clickUrlQueryParameters; pass null to clear), switch on or refresh its PREVIEW link (previewDays 1-30, read back as previewUrl; previewOff:true switches it off), replace its third-party event trackers, or for a catalog ad change its shoppingCreative / featured productIds. Does not activate or pause it — use set_reddit_ads_status. Swapping the post changes what people see, so confirm the new creative with the user first — and Reddit does NOT move the click url with the post, so the reply says where clicks still go. The reply also carries Reddit’s rejection reason when the ad was rejected. The result is read back from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       adId: z.string().describe('id of the ad to edit'),
       name: z.string().optional().describe('new ad name'),
       postId: z.string().optional().describe('promote a different post'),
@@ -25268,7 +25403,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Reddit campaign',
     description: 'Change an existing Reddit campaign’s name, spend cap, budget or flight dates. Amounts are ordinary numbers in the ad account’s currency. The OBJECTIVE, goal type and useCatalog cannot be changed: Reddit freezes both at creation and refuses a change even from an old objective name to its new one (IMPRESSIONS to BRAND_AWARENESS), so create a new campaign instead. This does NOT activate, pause or archive anything — use set_reddit_ads_status for that. The result is read back from Reddit before you are told it took.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       campaignId: z.string().describe('id of the campaign to edit'),
       name: z.string().optional().describe('new campaign name'),
       spendCap: z.number().optional().describe('lifetime spend ceiling in the ad account’s currency, at least 100 (Reddit’s minimum)'),
@@ -25287,7 +25422,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Activate, pause, archive or delete a Reddit campaign / ad group / ad',
     description: 'The one switch that arms real money on Reddit. Pass kind ("campaign", "ad_group" or "ad") plus the object id. ACTIVE starts real spend as soon as Reddit approves — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show exactly what will run and its budget) before sending confirm:true. PAUSED is always safe and never gated. REDDIT HAS NO DELETE OPERATION for these three: removal is a status, and ARCHIVED/DELETED here run the SAME blast-radius gate as delete_reddit_ads_object (call that one instead when you mean to remove something — it is the same code path and its unconfirmed call reports what goes with it). Remember Reddit’s three tiers all have to be ACTIVE for a single impression to serve: activating the campaign alone does nothing if its ad group and ad are still paused. The resulting status is READ BACK from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       kind: z.enum(['campaign', 'ad_group', 'ad']).describe('campaign, ad_group or ad: which type the id refers to'),
       id: z.string().describe('id of the campaign, ad group or ad'),
       status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED', 'DELETED']).describe('ACTIVE = start spending; PAUSED = stop; ARCHIVED = retire; DELETED = permanent, and blocked for 3h after any change'),
@@ -25305,13 +25440,13 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete or archive a Reddit campaign / ad group / ad',
     description: 'Remove a Reddit campaign, ad group or ad. REDDIT HAS NO DELETE VERB for any of the three, so removal is the `configured_status` field: DELETED (permanent) or ARCHIVED (out of service, and can be set back to PAUSED). DELETED is additionally TIME-GATED: Reddit refuses to delete anything modified in the last 3 hours, and the refusal names ARCHIVED as the immediate alternative. CALL IT WITHOUT confirm FIRST — nothing changes, and you get the object’s real name, status and how many ad groups / ads sit under it, read live from Reddit. A target with children or live delivery then needs confirmName (its exact name) and confirmChildren (the count from that read-back). Removal does NOT cascade (measured): each child keeps its own status, so remove the children yourself if they should go too. To stop delivery without removing, use set_reddit_ads_status(status:"PAUSED").',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       kind: z.enum(['campaign', 'ad_group', 'ad']).describe('campaign, ad_group or ad: which type the id refers to'),
       id: z.string().describe('id of the campaign, ad group or ad to remove'),
       status: z.enum(['DELETED', 'ARCHIVED']).optional().describe('DELETED = permanent (default); ARCHIVED = out of service but reversible to PAUSED'),
       confirm: z.boolean().optional().describe('REQUIRED true'),
       confirmName: z.string().optional().describe('the object’s EXACT name, required when it has children or is live'),
-      confirmChildren: z.number().optional().describe('the exact number of children reported by the unconfirmed call, required when it has any'),
+      confirmChildren: z.number().optional().describe('exact child count the unconfirmed call reported; required when it has any'),
     },
     outputSchema: { ok: z.boolean().optional(), kind: z.string().optional(), id: z.string().optional(), deleted: z.boolean().optional(), archived: z.boolean().optional(), verdict: z.string().optional(), blastRadius: z.record(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -25323,7 +25458,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_reddit_ads_pixels', {
     title: 'List Reddit conversion pixels (and whether they are firing)',
     description: 'List the conversion pixels on a Reddit ad account, each with the LAST TIME IT FIRED — which is the difference between "a pixel exists" and "conversion tracking works". Call this before building anything: since 13 July 2026 Reddit REQUIRES a pixel on every ad group and every CBO campaign, so an account with none cannot run ads at all. IMPORTANT: the Reddit API has no operation that creates a pixel, and Reddit stops creating one with each new ad account on 8 Feb 2027 — if the account has none, the user creates or shares one in Reddit’s Events Manager (ads.reddit.com > Events Manager); never claim you can create one. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_…) — omit when only one is shared') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_…; omit if only one is shared') },
     outputSchema: { adAccountId: z.string().optional(), count: z.number().optional(), pixels: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -25334,7 +25469,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List Reddit product catalogs, feeds and product sets',
     description: 'Read the Reddit PRODUCT CATALOGS behind a shared ad account — what a catalog SALES campaign (create_reddit_ads_campaign objective SALES + useCatalog:true) advertises. With no catalogId: every catalog on the ad account’s business, with its product counts (total / approved / rejected / invalid), currency, language and attached pixels. With catalogId: that catalog’s linked FEEDS (url, REPLACE/UPDATE mode, schedule, next import), its PRODUCT SETS (id, name, filter, how many products match) and its recent IMPORTS — the product set id is the productSetId create_reddit_ads_ad_group needs. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_…) — omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_…; omit if only one is shared'),
       catalogId: z.string().optional().describe('a catalog id from the list — returns its feeds, product sets and recent imports'),
     },
     outputSchema: { adAccountId: z.string().optional(), businessId: z.string().optional(), count: z.number().optional(), catalogs: z.array(z.any()).optional(), catalog: z.any().optional(), feeds: z.array(z.any()).optional(), productSets: z.array(z.any()).optional(), recentImports: z.array(z.any()).optional(), note: z.string().optional() },
@@ -25349,7 +25484,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Reddit product catalog',
     description: 'Create an empty Reddit PRODUCT CATALOG on the business behind the shared ad account — the product inventory a catalog SALES campaign advertises (dynamic product ads, collection ads). Spends nothing. Name it, give the CURRENCY your prices are in (USD, GBP, CAD, EUR, AUD, JPY, CHF, NZD, SEK, NOK or BRL — Reddit’s list) and optionally the language and the Reddit pixel(s) to match products against (list_reddit_ads_pixels; catalog ads optimize on pixel events such as PURCHASE). The currency and language cannot be changed later. Then fill it — upsert_reddit_ads_products for a handful, or create_reddit_ads_product_feed to have Reddit fetch your product file on a schedule — and define which products to advertise with create_reddit_ads_product_set. Reddit requires its Catalog manager role for catalog writes, which Business admin does not include (a login that can run campaigns can still be refused “no permissions to Create Catalog action”) — that refusal is about the role, not the connection, and the reply says how to fix it. Read back from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       name: z.string().describe('catalog name'),
       defaultCurrency: z.enum(['USD', 'GBP', 'CAD', 'EUR', 'AUD', 'JPY', 'CHF', 'NZD', 'SEK', 'NOK', 'BRL']).describe('the currency your product prices are in — fixed once created'),
       defaultLanguage: z.enum(['en', 'de', 'es', 'fr', 'it', 'pt']).optional().describe('default en — fixed once created'),
@@ -25365,7 +25500,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Link a product feed to a Reddit catalog',
     description: 'Have Reddit FETCH your product file (CSV/TSV/XML at a public https:// or FTP/SFTP address — a Shopify, Google Merchant or WooCommerce product feed works) into a catalog, once or on a schedule. mode REPLACE (default) treats the file as the whole catalog, so products missing from it are removed; UPDATE only adds and changes. A catalog takes at most TWO feeds and they must be of different types. Feed credentials (username/password) go to Reddit and are never echoed back. Spends nothing. Check how the import went with list_reddit_ads_catalogs(catalogId) then get_reddit_ads_catalog_import. Read back from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       catalogId: z.string().describe('catalog to import the feed into'),
       url: z.string().describe('the product file Reddit fetches'),
       mode: z.enum(['REPLACE', 'UPDATE']).optional().describe('default REPLACE — the file is the whole catalog'),
@@ -25393,7 +25528,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Reddit product set (which catalog products to advertise)',
     description: 'Define a PRODUCT SET in a Reddit catalog — the rule that picks which products a catalog ad group advertises; its id is the productSetId create_reddit_ads_ad_group takes. The filter is Reddit’s JSON rule: one rule {"attribute":{"operator":value}} or several combined with {"and":[…]} / {"or":[…]}. Attributes: id, title, description, price, currency, sale_price, availability, brand, color, gender, product type, item_group_id, condition, age_group, size, pattern, material, custom_label_0…4. Operators: contains, not_contains, i_contains, i_not_contains, starts_with, i_starts_with, is_any, is_not_any, i_is_any, i_is_not_any (the *_any ones take a list), eq, neq, lt, lte, gt, gte — case-sensitive unless prefixed i_. Examples: everything in stock {"availability":{"eq":"IN_STOCK"}}; a brand under 50 {"and":[{"brand":{"eq":"Acme"}},{"price":{"lt":"50"}}]}. Validated before Reddit is asked; spends nothing; read back with how many products match.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       catalogId: z.string().describe('catalog the product set belongs to'),
       name: z.string().describe('product set name'),
       filter: z.union([z.object({}).passthrough(), z.string()]).describe('the rule as an object (or a JSON string), e.g. {"availability":{"eq":"IN_STOCK"}}'),
@@ -25408,7 +25543,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Reddit catalog, feed or product set',
     description: 'Change a Reddit catalog (kind "catalog": its name or attached pixelIds — currency and language are fixed), a product FEED (kind "feed": url, mode, name, credentials or its schedule, including pausing it with schedule.isPaused) or a PRODUCT SET (kind "product_set": name or filter, same rule format as create_reddit_ads_product_set). A changed product-set filter changes what every catalog ad group using that set advertises, immediately — say so before doing it. Read back from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       kind: z.enum(['catalog', 'feed', 'product_set']).describe('catalog, feed or product_set: which type the id refers to'),
       id: z.string().describe('the catalog, feed or product set id'),
       name: z.string().optional().describe('new name'),
@@ -25430,7 +25565,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete a Reddit catalog, feed or product set',
     description: 'PERMANENTLY delete a Reddit catalog (with all its products, feeds and product sets), a product feed, or a product set. Unlike campaigns these really are deleted, and it cannot be undone. Call WITHOUT confirm first: nothing is deleted, and the answer lists what would go with it — including any ad group on the shared ad account still advertising an affected product set. Show that to the user, get an explicit yes, then call again with confirm:true. The result is checked by reading the object back (Reddit then answers 404).',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       kind: z.enum(['catalog', 'feed', 'product_set']).describe('catalog, feed or product_set: which type the id refers to'),
       id: z.string().describe('id of the catalog, feed or product set to delete'),
       confirm: z.boolean().optional().describe('true only after the user approved the listed impact'),
@@ -25445,7 +25580,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List products in a Reddit catalog or product set',
     description: 'Read the products in a Reddit catalog (catalogId) or in one product set (productSetId), each with its title, price, availability, link, image and Reddit’s own review state and issues (the "reddit" block). Filter by approvalDecision (PENDING / APPROVED / REJECTED — REJECTED is how to find out why products are not serving), a search term, or specific ids. Paginated: pass the returned nextPageToken as pageToken. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       catalogId: z.string().optional().describe('one of catalogId or productSetId'),
       productSetId: z.string().optional().describe('list the products in this product set instead of the whole catalog'),
       approvalDecision: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional().describe('PENDING, APPROVED or REJECTED: filter by Reddit review state'),
@@ -25464,7 +25599,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add or update products in a Reddit catalog',
     description: 'Add products to a Reddit catalog, or update them — re-sending an id you already sent UPDATES that product, it never duplicates it. Up to 1,000 per call. Fields are Reddit’s own snake_case product attributes: id (your SKU, required), title, description, price as "<amount> <ISO currency>" e.g. "19.99 USD", link, image_link, availability (IN_STOCK, OUT_OF_STOCK, PREORDER, BACKORDER), brand, sale_price, additional_image_links, product type, Google product category, gtin, mpn, condition, color, size, gender, age_group, item_group_id, custom_label_0…4 and the rest of Reddit’s list. Reddit answers per product — CREATED, UPDATED, UNCHANGED or INVALID with the exact field and issue code — and that answer is what is reported. New products go through Reddit’s review before they can serve. Spends nothing.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       catalogId: z.string().describe('catalog to add or update products in'),
       products: z.array(z.record(z.any())).describe('each {id, title, price:"19.99 USD", link, image_link, availability, …}'),
     },
@@ -25478,7 +25613,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Remove products from a Reddit catalog',
     description: 'PERMANENTLY remove products (by id) from a Reddit catalog — Reddit: "This action can\'t be undone". Up to 1,000 ids per call. Call WITHOUT confirm first: nothing is deleted and the answer says how many would go; get the user\'s yes, then call again with confirm:true. Reddit answers DELETED or NOT_FOUND per id, and that is what is reported. A catalog fed by a REPLACE feed re-imports whatever the file still contains, so remove the product from the file too.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       catalogId: z.string().describe('catalog the products belong to'),
       productIds: z.array(z.string()).describe('product ids (your SKUs) to remove, up to 1,000 per call'),
       confirm: z.boolean().optional().describe('true only after the user approved the listed impact'),
@@ -25493,7 +25628,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Check a Reddit catalog feed import',
     description: 'See how Reddit’s fetches of a catalog’s product feed went. Without importId: the catalog’s recent imports with their status (PENDING, PROCESSING, COMPLETED, FAILED, SKIPPED) and added / modified / deleted / invalid counts. With importId: that import’s issue rows (which products failed and why) plus a time-limited link to Reddit’s full import report. An import whose file did not change is SKIPPED and has no report. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       catalogId: z.string().describe('catalog whose feed imports to read'),
       importId: z.string().optional().describe("one import's id, for its issue rows and report link; omit for recent imports"),
     },
@@ -25507,7 +25642,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Request (or check) deletion of a person’s Reddit ads data',
     description: 'Honour a person’s data-deletion request on Reddit Ads: asks Reddit to PERMANENTLY delete the ads data it holds for their identifiers — EMAIL, PHONE_NUMBER, IDFA, AAID or EXTERNAL_ID, 1–200 per job — across the shared ad account, or only under one pixel (pixelId; Reddit requires business-admin access for that). Emails and phone numbers are canonicalised and SHA-256 hashed here exactly as the audience upload and Conversions API hash them, so the deletion matches what was sent; a 64-hex hash you made yourself passes through. It removes ads data (custom-audience matches, conversion records) and never anyone’s Reddit account. Call WITHOUT confirm first — nothing is sent and the answer states the scope — then again with confirm:true. Reddit processes jobs DAILY and finishes within 30 days: pass jobId alone to check one (QUEUED, COMPLETED or FAILED), at most once a day.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       identifiers: z.array(z.object({ type: z.enum(['EMAIL', 'PHONE_NUMBER', 'IDFA', 'AAID', 'EXTERNAL_ID']).describe('EMAIL, PHONE_NUMBER, IDFA, AAID or EXTERNAL_ID'), value: z.string().describe('the identifier in plain form, or a 64-char SHA-256 hash') })).optional().describe('who to delete; omit when checking a jobId'),
       pixelId: z.string().optional().describe('limit the deletion to one pixel’s data (from list_reddit_ads_pixels)'),
       confirm: z.boolean().optional().describe('true only after the user approved — deletion is irreversible'),
@@ -25523,7 +25658,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List Reddit funding instruments (can this account pay?)',
     description: 'List the funding instruments (cards, credit lines, insertion orders) on a Reddit ad account and whether each can pay for delivery — Reddit’s own is_servable flag plus its reasons when not (outside its dates, credit line used up, card not approved, not active, test). This is the answer to "why isn’t my Reddit campaign spending?" when everything is ACTIVE, and the source of the fundingInstrumentId create_reddit_ads_campaign accepts. mode: ALL (default), ACTIVE, INACTIVE, UPCOMING or SELECTABLE. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       mode: z.enum(['ALL', 'ACTIVE', 'INACTIVE', 'UPCOMING', 'SELECTABLE']).optional().describe('ALL (default), ACTIVE, INACTIVE, UPCOMING or SELECTABLE'),
     },
     outputSchema: { adAccountId: z.string().optional(), count: z.number().optional(), fundingInstruments: z.array(z.any()).optional(), note: z.string().optional() },
@@ -25536,7 +25671,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload creatives to the Reddit asset library',
     description: 'Store creatives in the Reddit Ads ASSET LIBRARY for a profile: images and videos (from a public https url — Reddit downloads it; a video may carry a posterUrl), HEADLINE text, and CTA labels from Reddit’s fixed list (Shop Now, Learn More, Sign Up, …). 1–20 per call. Processing is asynchronous: the reply is read back from the library after polling (up to ~20s) and says which assets are ACTIVE, which Reddit REJECTED and why, and which are still processing (finish those with get_reddit_ads_asset_uploads). A Reddit MAX campaign builds its ads from these assets: pass the ACTIVE ids to create_reddit_ads_max_campaign (at least 3 HEADLINE and 2 IMAGE or VIDEO). A standard post-based ad does not take an asset id. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_…) — omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_…; omit if only one is shared'),
       redditProfileId: z.string().describe('the Reddit profile id (t2_…) from list_reddit_ads_profiles — assets hang off a profile, and it must be on the shared ad account'),
       assets: z.array(z.object({
         type: z.enum(['IMAGE', 'VIDEO', 'HEADLINE', 'CTA']).describe('IMAGE, VIDEO, HEADLINE or CTA; decides which other fields apply'),
@@ -25556,7 +25691,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Poll Reddit asset uploads',
     description: 'The processing state of one or more Reddit creative-asset uploads (ids from upload_reddit_ads_assets): PROCESSING, ACTIVE with the stored asset, or INVALID_MEDIA with Reddit’s reasons. Ids Reddit no longer knows are listed as missing, never silently dropped. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_…) — omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_…; omit if only one is shared'),
       redditProfileId: z.string().describe('the Reddit profile id (t2_…) from list_reddit_ads_profiles — assets hang off a profile, and it must be on the shared ad account'),
       uploadIds: z.array(z.string()).min(1).max(50).describe('upload ids from upload_reddit_ads_assets, 1-50 per call'),
     },
@@ -25568,7 +25703,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List the Reddit asset library',
     description: 'The IMAGE and VIDEO assets stored on a Reddit profile, with status, dimensions and media urls; filter by type and name, paginate with pageToken. Reddit’s list is media-only: HEADLINE and CTA assets are stored but never listed here — read those by id with get_reddit_ads_asset (ids come from upload_reddit_ads_assets). OR pass postId (t3_…) to list the assets ONE POST uses, every type, each with its role (HEADLINE, IMAGE, VIDEO, CTA, THUMBNAIL, CAROUSEL_ITEM, HERO, SECONDARY_IMAGE) and image crop: those asset ids are what reddit_ads_report’s ASSET_ID breakdown reports on. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_…) — omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_…; omit if only one is shared'),
       redditProfileId: z.string().optional().describe('the Reddit profile id (t2_…) from list_reddit_ads_profiles — assets hang off a profile, and it must be on the shared ad account. Required unless postId is given'),
       postId: z.string().optional().describe('a post id (t3_…) from list_reddit_ads_posts: list the assets that post uses, with role and crop, instead of the profile library'),
       types: z.array(z.enum(['IMAGE', 'VIDEO'])).optional().describe('Reddit lists media only'),
@@ -25583,7 +25718,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('get_reddit_ads_asset', {
     title: 'Read one Reddit creative asset',
     description: 'One stored Reddit creative asset by id — type, name, status, media dimensions and urls, or the headline/CTA text, plus any processing errors Reddit holds for it. Free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'), assetId: z.string().describe('asset id from upload_reddit_ads_assets or list_reddit_ads_assets') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'), assetId: z.string().describe('asset id from upload_reddit_ads_assets or list_reddit_ads_assets') },
     outputSchema: { asset: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/reddit-ads/asset', a); return ok(d.note, d); }));
@@ -25591,7 +25726,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('rename_reddit_ads_asset', {
     title: 'Rename a Reddit creative asset',
     description: 'Change a stored Reddit creative asset’s name, the only field Reddit lets you edit on an asset (its PATCH takes {name} and nothing else). The new name replaces the old one; the asset itself, its file and any ad that uses it are unchanged, and nothing is deleted. The reply is read back from the library. Free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'), assetId: z.string().describe('id of the asset to rename'), name: z.string().describe('new asset name') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'), assetId: z.string().describe('id of the asset to rename'), name: z.string().describe('new asset name') },
     outputSchema: { asset: z.any().optional(), confirmed: z.boolean().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/reddit-ads/asset/rename', a); return ok(d.note, d); }));
@@ -25599,7 +25734,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('delete_reddit_ads_asset', {
     title: 'Delete a Reddit creative asset',
     description: 'Permanently delete a creative asset from the Reddit asset library. Without confirm:true it deletes nothing and reports what the asset is; with it, the reply is the read-back (the asset reads as DELETED or gone), never Reddit’s 200. Free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'), assetId: z.string().describe('id of the asset to delete'), confirm: z.boolean().optional().describe('true required; without it nothing is deleted') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'), assetId: z.string().describe('id of the asset to delete'), confirm: z.boolean().optional().describe('true required; without it nothing is deleted') },
     outputSchema: { assetId: z.string().optional(), confirmed: z.boolean().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/reddit-ads/asset/delete', a); return ok(d.note, d); }));
@@ -25608,7 +25743,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Send conversions to Reddit (Conversions API)',
     description: 'Report conversions to Reddit server-side — purchases, leads, sign-ups, or your own custom events — so Reddit can attribute them to the ads that caused them and optimise delivery toward them. This is what makes a CONVERSIONS campaign work; without it Reddit optimises blind. Send events as close to real time as you can: Reddit REFUSES anything older than seven days, and deduplication against the browser pixel only works inside two days. Pass ordinary email addresses and phone numbers — they are canonicalised and SHA-256 hashed on our server before they reach Reddit, and a value you already hashed is passed through untouched. The more match keys per event (email, phone, clickId, uuid, externalId, IP + user agent) the better the attribution. Set conversionId on every event if you ALSO run the browser pixel, or the same purchase is counted twice. Costs no credits and spends no ad money — this is measurement. Needs the "adsconversions" permission: if Reddit answers 403, the connection predates it and the user must reconnect Reddit Ads.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       pixelId: z.string().optional().describe('from list_reddit_ads_pixels — only needed when the account has more than one'),
       testId: z.string().optional().describe('a test id from Events Manager > Testing — events sent with it are visible there and NEVER counted in reporting'),
       events: z.array(z.object({
@@ -25650,7 +25785,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List Reddit custom audiences',
     description: 'List the CUSTOM AUDIENCES (customer lists, website and engagement audiences) on a Reddit ad account, with each one’s match-size range and status. Reddit will not deliver to an audience under about 1,000 matched redditors, and the reply says which ones fall short — an audience that is too small silently reaches nobody rather than erroring. Use an id here as customAudienceIds in ad-group targeting to retarget it, or as excludedCustomAudienceIds to suppress existing customers from a prospecting campaign. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       name: z.string().optional().describe('filter by name'),
       limit: z.number().optional().describe('default 50, max 100'),
     },
@@ -25664,7 +25799,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Reddit custom audience',
     description: 'Create a Reddit custom audience. audienceType: CUSTOMER_LIST (default; arrives empty, fill it with update_reddit_ads_audience_users), PIXEL_RETARGETING (website visitors: events + lookbackDays 1-90 on the pixel) or ENGAGEMENT_RETARGETING (people who engaged with your ads: engagementTypes + campaignIds + lookbackDays 1-180). Reddit fills the last two itself. An audience delivers only once it reaches about 1,000 redditors, and a list takes up to 36 hours to process, so never report reach on creation. Lookalikes cannot be created here. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       name: z.string().describe('3-500 characters, e.g. "Purchasers – last 180 days"'),
       audienceType: z.enum(['CUSTOMER_LIST', 'PIXEL_RETARGETING', 'ENGAGEMENT_RETARGETING']).optional().describe('default CUSTOMER_LIST'),
       events: z.array(z.enum(['PAGE_VISIT', 'VIEW_CONTENT', 'SEARCH', 'ADD_TO_CART', 'ADD_TO_WISHLIST', 'PURCHASE', 'LEAD', 'SIGN_UP', 'CUSTOM'])).optional().describe('pixel: the site actions that qualify'),
@@ -25684,7 +25819,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add or remove people in a Reddit custom audience',
     description: 'Add people to, or remove people from, a Reddit custom audience. Pass ordinary email addresses and/or mobile advertising ids — each one is canonicalised the way Reddit specifies and SHA-256 hashed on our server before it is sent, so raw customer data never reaches Reddit, and an identifier you already hashed is passed through untouched. Up to 2,500 rows per call; send bigger lists as repeated calls and the audience accumulates. EVERY ROW MUST CARRY THE SAME FIELDS: Reddit’s upload is positional, so if some rows have an email and others do not, the values shift into the wrong column and match nobody — split those into separate calls instead. After Reddit accepts the upload the size does not move for up to 4 hours and processing can take 36, so never re-send the same batch because the count looks unchanged. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       customAudienceId: z.string().describe('from create_reddit_ads_audience or list_reddit_ads_audiences'),
       action: z.enum(['ADD', 'REMOVE']).optional().describe('default ADD'),
       users: z.array(z.object({
@@ -25702,7 +25837,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete a Reddit custom audience',
     description: 'Permanently delete a Reddit custom audience. This is one of the very few things Reddit really deletes — campaigns, ad groups and ads are only ever archived — and it cannot be undone: the audience is gone and any ad group targeting it loses it. Confirm-gated: show the user the audience name and its size, get an explicit yes, then call again with confirm:true.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       customAudienceId: z.string().describe('id of the custom audience to delete, from list_reddit_ads_audiences'),
       confirm: z.boolean().optional().describe('REQUIRED true — the deletion is permanent'),
     },
@@ -25715,7 +25850,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_reddit_ads_saved_audiences', {
     title: 'List Reddit saved audiences',
     description: 'List the SAVED AUDIENCES on a Reddit ad account — named, reusable targeting definitions (communities, interests, geos, devices and so on) that an ad group can point at instead of repeating the whole block. The reply says how many live ad groups each one is attached to, which is what makes editing one a decision rather than a formality. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'), limit: z.number().optional().describe('default 50, max 100') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'), limit: z.number().optional().describe('default 50, max 100') },
     outputSchema: { adAccountId: z.string().optional(), count: z.number().optional(), savedAudiences: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -25726,7 +25861,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a reusable Reddit saved audience',
     description: 'Save a targeting definition under a name so every ad group can reuse it — define "our people" once, then pass savedAudienceId when creating ad groups instead of retyping communities and interests each time, and one later edit re-targets every ad group using it. Takes the same targeting block as create_reddit_ads_ad_group, so resolve community names and interest ids with search_reddit_ads_targeting first. Creates targeting only: no budget, no spend. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       name: z.string().describe('saved audience name'),
       targeting: z.record(z.any()).describe('same shape as create_reddit_ads_ad_group targeting — an empty block is refused, because a saved audience IS its targeting'),
     },
@@ -25740,7 +25875,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Reddit saved audience',
     description: 'Rename a Reddit saved audience or replace its targeting. Targeting MERGES KEY BY KEY, not a wholesale replace: a key you send replaces that whole list, a key you LEAVE OUT is kept as it was, and an explicit empty array (geolocations: []) is the only way to clear one — so name every key you want gone. Editing one that live ad groups already use re-targets all of them immediately, so reaching more people there needs confirm:true. The result is read back from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       savedAudienceId: z.string().describe('id of the saved audience to edit'),
       name: z.string().optional().describe('new saved audience name'),
       targeting: z.record(z.any()).optional().describe('the targeting keys to change: each key sent replaces that whole list, keys left out are kept, and an empty list clears one'),
@@ -25756,7 +25891,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete a Reddit saved audience',
     description: 'Delete a Reddit saved audience — the named, reusable targeting block ad groups point at. Reddit publishes NO delete verb for one, so removal is its `status` field set to DELETED. THE BLAST RADIUS IS THE AD GROUPS USING IT: every live ad group pointing at this audience loses that targeting definition the moment it goes, and Reddit’s own `active_ad_groups_count` is what says how many. CALL IT WITHOUT confirm FIRST — nothing is deleted and you get its real name and that count; show the user exactly that, and if any ad group uses it you must then pass confirmName (its exact name) and confirmChildren (the count). The result is READ BACK from Reddit.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       savedAudienceId: z.string().describe('id of the saved audience to delete'),
       confirm: z.boolean().optional().describe('REQUIRED true'),
       confirmName: z.string().optional().describe('the audience’s EXACT name, required when live ad groups use it'),
@@ -25771,7 +25906,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_reddit_ads_lead_forms', {
     title: 'List Reddit lead generation forms',
     description: 'THERE IS NO CREATE: Reddit retired onsite lead forms (410 Gone since 2026-09-30; ads using one were paused). For new leads from Reddit, use a form on the advertiser’s own landing page inside a LEAD_GENERATION campaign (create_reddit_ads_campaign), measured with list_reddit_ads_pixels / send_reddit_ads_conversions. Listing KEEPS WORKING past the 2026-09-21 sunset for records, but Reddit marked these reads deprecated too on 2026-11-05 (no end date yet): use this to EXPORT what exists: each form with the fields it asks for. Reddit has NO API for the LEADS a form collected; the user downloads those from Reddit’s Ads Manager, so never imply they can be fetched. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'), limit: z.number().optional().describe('default 50, max 100') },
+    inputSchema: { adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'), limit: z.number().optional().describe('default 50, max 100') },
     outputSchema: { adAccountId: z.string().optional(), count: z.number().optional(), forms: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -25782,7 +25917,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Reddit ad account changelog',
     description: 'Read the CHANGELOG for a Reddit ad account — what was changed, from what to what, by which member, and when. This is the tool for "performance fell off a cliff on Tuesday, what changed?" and for auditing what an agent or a teammate actually did. Call it with nothing but the ad account to get every change; narrow it with a date window, change types (BUDGET, BID, STATUS, TARGETING…) or specific campaign / ad group / ad ids. An empty result genuinely means nothing was changed in that window — say that, do not read it as missing data. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Reddit ad account id (a2_...); omit when only one is shared'),
+      adAccountId: z.string().optional().describe('a2_...; omit if only one is shared'),
       since: z.string().optional().describe('YYYY-MM-DD or full ISO timestamp'),
       until: z.string().optional().describe('YYYY-MM-DD or full ISO timestamp'),
       changeTypes: z.array(z.enum(['AD_ACCOUNT', 'AD', 'AD_GROUP', 'AUDIENCE', 'BID', 'BUDGET', 'CAMPAIGN', 'STATUS', 'TARGETING'])).optional().describe('limit to these change kinds, e.g. BUDGET, BID, STATUS, TARGETING'),
@@ -25820,7 +25955,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_tiktok_ads_campaigns', {
     title: 'List TikTok campaigns, ad groups and ads',
     description: 'Read a TikTok advertiser account’s whole tree in one call — campaigns, ad groups and ads, each with the operation status that says whether it is enabled at all. Omit advertiserId when the brand reaches exactly one account; with several, the call names the choices rather than picking for you. THE THREE TIERS ARE READ SEPARATELY AND A TIER THAT FAILED IS REPORTED AS FAILED, never as empty — if the result carries a `partial` note, say which tier could not be read instead of telling the user they have no ads. Read-only, free. TikTok’s QPS is 1, so a big account reads back slowly: that is the throttle working, not a fault.',
-    inputSchema: { advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'), includeReview: z.boolean().optional().describe('attach TikTok’s review verdict to every ad: approved / restricted / rejected, the reasons and TikTok’s suggested fix') },
+    inputSchema: { advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'), includeReview: z.boolean().optional().describe('attach TikTok’s review verdict to every ad: approved / restricted / rejected, the reasons and TikTok’s suggested fix') },
     outputSchema: { advertiserId: z.string().optional(), name: z.string().optional(), campaigns: z.array(z.any()).optional(), adGroups: z.array(z.any()).optional(), ads: z.array(z.any()).optional(), partial: z.record(z.any()).optional(), reviewError: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -25888,7 +26023,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Apply a TikTok Spark Ads authorization code',
     description: 'Apply an authorization code so this ad account may promote somebody else’s TikTok post. THE CODE CANNOT BE MINTED FROM THE API — only the post’s owner can generate one, in the TikTok app: open the post -> three-dot menu -> Ad settings -> toggle Ad authorization -> choose a duration -> copy the code. Ask them for it; there is no way around this and no endpoint that creates one. Applying a code SPENDS NOTHING and creates nothing that can serve — it only grants permission — so it is deliberately not confirm-gated. If the post is a DUET or STITCH of another post, or mentions one, TikTok requires the ORIGINAL post owner’s code too: pass it as originalPostAuthCode or the call is refused. THE ANSWER IS THE READ-BACK: the reply lists the posts now authorised, because TikTok’s own response body is empty and a bare 200 proves nothing.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok advertiser id from list_tiktok_ads_accounts; omit when only one is connected'),
+      advertiserId: z.string().optional().describe('ad account id (list_tiktok_ads_accounts); omit if only one'),
       authCode: z.string().describe('the code the post owner generated in the TikTok app. Paste it verbatim — Hermoso handles the + / %2B escaping TikTok warns about.'),
       originalPostAuthCode: z.string().optional().describe('REQUIRED when the post is a duet/stitch of, or mentions, another post — the ORIGINAL post owner’s code'),
     },
@@ -25902,7 +26037,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Remove a post from the authorised Spark Ads list',
     description: 'Remove a TikTok post from this ad account’s authorised Spark Ads list — the cleanup for an authorization that has expired or been revoked. IT IS NOT REVERSIBLE FROM OUR SIDE: re-authorising needs a FRESH code from the post’s owner, who is usually not the person making this call, so getting it wrong costs a conversation with a creator rather than a second API call — which is why it is confirm-gated even though it spends nothing. Ads already built on the post keep running; what is lost is the ability to build a NEW one. Calling it without confirm CHANGES NOTHING and returns the sentence describing exactly what would happen. THE READ-BACK INVERTS: the proof is the post’s ABSENCE from the authorised list afterwards, and an id that is still there is reported as not confirmed rather than done.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok advertiser id from list_tiktok_ads_accounts; omit when only one is connected'),
+      advertiserId: z.string().optional().describe('ad account id (list_tiktok_ads_accounts); omit if only one'),
       itemId: z.string().describe('from list_tiktok_ads_spark_posts'),
       confirm: z.boolean().optional().describe('REQUIRED true — call without it first to see exactly what would change'),
     },
@@ -25940,7 +26075,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       maxCount: z.number().optional().describe('1-100, default 20; above 30 (TikTok\'s page size) Hermoso reads several pages'),
       since: SINCE_ARG,
     },
-    outputSchema: { videoId: z.string().optional(), comments: z.array(z.any()).optional(), cursor: z.any().optional(), hasMore: z.boolean().optional(), note: z.string().optional(), sinceCursor: z.string().optional() },
+    outputSchema: { videoId: z.string().optional(), comments: z.array(z.any()).optional(), cursor: z.any().optional(), hasMore: z.boolean().optional(), note: z.string().optional(), sinceCursor: z.string().optional(), ...NO_ARG_OUT },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
     const { since: _since, ...q } = a || {};
@@ -26305,7 +26440,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok Smart+ campaign (forced paused)',
     description: 'Create an UPGRADED SMART+ campaign — TikTok’s automated campaign type, where TikTok picks the audience, placements and creative combinations for you. Also called "smart campaign", "automated campaign" or "performance max" on TikTok. CREATED PAUSED WITH NO OVERRIDE: it spends nothing until set_tiktok_smart_status(confirm:true). SMART+ TAKES A SHORTER OBJECTIVE LIST THAN A CLASSIC CAMPAIGN: APP_PROMOTION, WEB_CONVERSIONS, LEAD_GENERATION and nothing else. CATALOG ADS: set catalogEnabled and catalogType (ECOMMERCE for a commerce catalog; GENERIC for itemized NON-commerce inventories; TRAVEL_ENTERTAINMENT for hotels, flights and destinations, on WEB_CONVERSIONS or APP_PROMOTION). There is no PRODUCT catalog type.',
     inputSchema: {
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       objective: z.enum(['APP_PROMOTION', 'WEB_CONVERSIONS', 'LEAD_GENERATION']).describe('Smart+ supports these three ONLY'),
       advertiserId: z.string().optional().describe('which advertiser; omit when the profile has one'),
       budget: z.number().optional().describe('campaign budget in the advertiser currency'),
@@ -26330,7 +26465,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Add an ad group to a Smart+ campaign — the level holding the targeting, budget, schedule and bidding. Missing required fields are all named at once. Created PAUSED; it has no ads until you add one.',
     inputSchema: {
       campaignId: z.string().describe('from create_tiktok_smart_campaign'),
-      name: z.string().optional().describe('ad group name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       promotionType: z.enum(['APP_ANDROID', 'APP_IOS', 'WEBSITE', 'MINI_APP', 'MINI_GAME', 'NATIVE_SERIES', 'LEAD_GENERATION', 'LEAD_GEN_CLICK_TO_TT_DIRECT_MESSAGE', 'LEAD_GEN_CLICK_TO_SOCIAL_MEDIA_APP_MESSAGE', 'LEAD_GEN_CLICK_TO_CALL']).describe('where the ad promotes: APP_ANDROID / APP_IOS for app objectives and for WEB_CONVERSIONS with salesDestination APP; WEBSITE for WEB_CONVERSIONS on a site; MINI_APP / MINI_GAME / NATIVE_SERIES for APP_PROMOTION with MINIS; the four LEAD_GEN* values for LEAD_GENERATION'),
       optimizationGoal: z.enum(['CLICK', 'INSTALL', 'IN_APP_EVENT', 'VALUE', 'CONVERT', 'TRAFFIC_LANDING_PAGE_VIEW', 'CONVERSATION', 'LEAD_GENERATION']).describe('what the ad group optimizes for, e.g. CLICK, CONVERT or VALUE; must fit promotionType'),
       bidType: z.enum(['BID_TYPE_NO_BID', 'BID_TYPE_CUSTOM']).describe('BID_TYPE_NO_BID (automatic bidding) or BID_TYPE_CUSTOM (cost cap, needs bid)'),
@@ -26341,7 +26476,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       scheduleType: z.enum(['SCHEDULE_FROM_NOW', 'SCHEDULE_START_END']).describe('SCHEDULE_FROM_NOW (starts now) or SCHEDULE_START_END (needs scheduleEndTime)'),
       scheduleStartTime: z.string().describe('UTC "YYYY-MM-DD HH:MM:SS", at most 12 hours in the past'),
       scheduleEndTime: z.string().optional().describe('UTC "YYYY-MM-DD HH:MM:SS"; needed for SCHEDULE_START_END'),
-      advertiserId: z.string().optional().describe('TikTok advertiser id from list_tiktok_ads_accounts; omit when only one is connected'),
+      advertiserId: z.string().optional().describe('ad account id (list_tiktok_ads_accounts); omit if only one'),
       budget: z.number().optional().describe('ad group budget in the advertiser currency. Required when the campaign has budgetOptimizeOn false, ignored when CBO is on'),
       budgetMode: z.enum(['BUDGET_MODE_TOTAL', 'BUDGET_MODE_DYNAMIC_DAILY_BUDGET', 'BUDGET_MODE_DAY']).optional().describe('required with budget when the campaign has CBO off; TOTAL (lifetime) needs scheduleType SCHEDULE_START_END'),
       budgetAutoAdjustStrategy: z.enum(['AUTO_BUDGET_INCREASE', 'SCALE_BUDGET', 'UNSET']).optional().describe('CBO-off campaigns, only when the user asks: let TikTok RAISE this ad group budget. AUTO_BUDGET_INCREASE needs DYNAMIC_DAILY_BUDGET; SCALE_BUDGET needs DAY, OCPM, BID_TYPE_NO_BID + scaleBudgetSetting'),
@@ -26398,7 +26533,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       autoAddRule: z.record(z.any()).optional().describe('app and lead campaigns, instead of autoAddNewAssets: {ownContent, creatorContent, aiGenerated: each add | review | off, excludeCreators: [{identityType, identityId}], excludePostTexts, excludeCreatedFrom, excludeCreatedTo}: what TikTok may add later; review = once approved there'),
       endCards: z.array(z.object({ imageId: z.string().optional(), htmlUrl: z.string().optional(), fileName: z.string().optional() })).optional().describe('end cards Hermoso creates and attaches (the screen after the ad, TikTok Ad Network ads; using them is allowlist-only): each {imageId} (9:16 image from upload_tiktok_ads_creative) or {htmlUrl} (self-contained .html, up to 5 MB). Not with interactiveAddOnCardId / travelCard'),
       endCardIds: z.array(z.string()).optional().describe('existing end cards (endCardIds from an earlier reply); 10 at most with endCards'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { adIds: z.array(z.string()).optional(), travelCardId: z.string().optional(), endCardIds: z.array(z.string()).optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26414,7 +26549,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       name: z.string().optional().describe('create (required, unique on the ad account) or update: the rule set name, up to 512 characters'),
       rules: z.array(z.object({ name: z.string(), adjustPercentage: z.number().describe('1..50 bids up, -70..-1 bids down'), gender: z.enum(['male', 'female']).optional(), ageGroups: z.array(z.enum(['AGE_18_24', 'AGE_25_34', 'AGE_35_44', 'AGE_45_54', 'AGE_55_100'])).optional(), locationIds: z.array(z.string()).optional().describe('TikTok location ids (search_tiktok_ads_targeting)'), operatingSystems: z.array(z.enum(['ANDROID', 'IOS'])).optional(), audienceIds: z.array(z.string()).optional().describe('up to 5 audiences (list_tiktok_ads_audiences)'), ruleId: z.string().optional().describe('update: keep this rule\u2019s id') })).optional().describe('create / update: 1-10 rules, each with up to TWO criteria (a person must match both)'),
       confirm: z.boolean().optional().describe('true after the user agreed to an update or delete'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { count: z.number().optional(), ruleSetId: z.string().nullable().optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26423,7 +26558,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_tiktok_smart_campaigns', {
     title: 'List TikTok Smart+ campaigns or ad groups',
     description: 'Read the Smart+ campaigns on a TikTok advertiser, or with level "adgroup" its Smart+ ad groups, filtered by campaignIds, adGroupIds, name, statuses, and modifiedAfter / createdAfter / createdBefore (UTC). TikTok’s reads LAG its writes, so something created seconds ago can be missing here and still exist — the reply says so rather than reporting an empty account.',
-    inputSchema: { advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'), level: z.enum(['campaign', 'adgroup']).optional().describe('campaign (default) or adgroup'), limit: z.number().optional().describe('page size, default 20 (campaigns up to 1000, ad groups up to 100)'), page: z.number().optional().describe('page number, from 1; the reply says when there are more'),
+    inputSchema: { advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'), level: z.enum(['campaign', 'adgroup']).optional().describe('campaign (default) or adgroup'), limit: z.number().optional().describe('page size, default 20 (campaigns up to 1000, ad groups up to 100)'), page: z.number().optional().describe('page number, from 1; the reply says when there are more'),
       campaignIds: z.array(z.string()).optional().describe('adgroup level: only ad groups in these campaigns (up to 100)'), adGroupIds: z.array(z.string()).optional().describe('adgroup level: these ad groups (up to 100)'), name: z.string().optional().describe('adgroup level: ad group name'),
       statuses: z.array(z.enum(['UNDER_REVIEW', 'NOT_DELIVERED', 'SCHEDULED', 'PARTIAL_DELIVERY', 'ACTIVE', 'ENDED', 'PAUSED', 'DELETED'])).optional().describe('adgroup level: delivery statuses'),
       modifiedAfter: z.string().optional().describe('adgroup level: changed after this UTC time, "YYYY-MM-DD HH:MM:SS"'), createdAfter: z.string().optional().describe('adgroup level: created after this UTC time'), createdBefore: z.string().optional().describe('adgroup level: created before this UTC time') },
@@ -26441,7 +26576,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       replace: z.boolean().optional().describe('add: true REPLACES every existing negative on the object with these (needs confirm:true)'),
       keywordId: z.string().optional().describe('update: the keyword id from action list'), fromMatch: z.enum(['exact', 'phrase', 'broad']).optional().describe('update: which match type of keywordId to change, when the word has several'), keyword: z.object({ text: z.string(), match: z.enum(['exact', 'phrase', 'broad']).optional() }).optional().describe('update: the new text and match type'),
       keywordIds: z.array(z.string()).optional().describe('remove: keyword ids from action list'), match: z.enum(['exact', 'phrase', 'broad']).optional().describe('remove: only this match type of those words'), confirm: z.boolean().optional().describe('true after the user agreed to an update, remove or replace'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { count: z.number().optional(), keywords: z.array(z.any()).optional(), verified: z.boolean().optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26449,22 +26584,22 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('tiktok_bid_protection', {
     title: 'TikTok bid protection status and credit history',
-    description: "Whether TikTok's BID PROTECTION is covering a Smart+ campaign or ad group, and what it actually paid back. Bid protection compensates in AD CREDITS when delivery misses the bid, so this answers two different questions from one tool: with no dates it returns today's coverage STATUS per id; with startDate and endDate it returns the day-by-day HISTORY, each row carrying the credit amount and currency. Smart+ objects ONLY — a classic TikTok campaign id does not resolve here. TikTok keeps 60 days, and the two endpoints size differently: status takes up to 200 ids, history allows 200 DIVIDED BY the day span (a 10-day window takes 20 ids), which is refused here with the arithmetic done rather than by TikTok with it left to you. An id TikTok says nothing about is NAMED in the reply, because a short list otherwise reads as 'those are unprotected'. Read-only, 0 credits.",
+    description: "Whether TikTok's BID PROTECTION is covering a Smart+ campaign or ad group, and what it actually paid back. Bid protection compensates in AD CREDITS when delivery misses the bid, so this answers two different questions from one tool: with no dates it returns today's coverage STATUS per id; with startDate and endDate it returns the day-by-day HISTORY, each row carrying the credit amount and currency. Smart+ objects ONLY — a classic TikTok campaign id does not resolve here. TikTok keeps 60 days, and the two endpoints size differently: status takes up to 200 ids, history allows 200 DIVIDED BY the day span (a 10-day window takes 20 ids), which is refused here with the arithmetic done rather than by TikTok with it left to you. An id TikTok says nothing about is NAMED in the reply, because a short list otherwise reads as 'those are unprotected'. Read-only, free.",
     inputSchema: {
       level: z.enum(['CAMPAIGN', 'ADGROUP']).describe('which Smart+ level the ids are'),
       ids: z.union([z.string(), z.array(z.string())]).describe('Smart+ ids from list_tiktok_smart_campaigns'),
       startDate: z.string().optional().describe('YYYY-MM-DD in the ad account timezone. With endDate this returns HISTORY instead of status; must be within the last 60 days'),
       endDate: z.string().optional().describe('YYYY-MM-DD, on or after startDate and within 60 days of it'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { level: z.string().optional(), history: z.boolean().optional(), count: z.number().optional(), summary: z.string().optional() },
     annotations: { destructiveHint: false, readOnlyHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/tiktok-ads/smart/bid-protection', a); return ok(d.summary, d); }));
 
-  const ttAdvertiserArg = z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile');
+  const ttAdvertiserArg = z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one');
   server.registerTool('list_tiktok_smart_ad_creatives', {
     title: 'Creatives inside a TikTok Smart+ ad',
-    description: "Every creative inside ONE TikTok Upgraded Smart+ ad: the ones the advertiser chose AND the ones TikTok added by itself during delivery (media_tag *_AUTO_PULL), each with its creative id (the same ad id TikTok reports use), ad material id, on/off status, format (single video, carousel, catalog carousel), video / image / music ids, Spark post id and identity. Pass smartPlusAdId; count 1-100 (default 20) and cursor (from the previous page) page through. Read-only, 0 credits.",
+    description: "Every creative inside ONE TikTok Upgraded Smart+ ad: the ones the advertiser chose AND the ones TikTok added by itself during delivery (media_tag *_AUTO_PULL), each with its creative id (the same ad id TikTok reports use), ad material id, on/off status, format (single video, carousel, catalog carousel), video / image / music ids, Spark post id and identity. Pass smartPlusAdId; count 1-100 (default 20) and cursor (from the previous page) page through. Read-only, free.",
     inputSchema: {
       smartPlusAdId: z.string().describe('the Smart+ ad id'),
       count: z.number().int().min(1).max(100).optional().describe('page size, default 20'),
@@ -26477,7 +26612,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('tiktok_smart_recommended_creatives', {
     title: "TikTok's recommended creatives for a Smart+ ad group",
-    description: "The creatives TikTok RECOMMENDS for an existing Upgraded Smart+ ad group, before you build or add to its ad. channelType OWN_CONTENT (strong posts and Creative Library assets from your linked accounts), CREATOR_CONTENT (creator content from TikTok One, Content Suite and authorized posts) or AIGC (new creatives TikTok generates for your destination). Optional: identityType + identityId (BC_AUTH_TT also needs identityAuthorizedBcId), productSpecificType for a catalog campaign (PRODUCT_SET + productSetId, CUSTOMIZED_PRODUCTS + productIds up to 20), excludeCreators, excludePostTexts (up to 500, 200 characters each), excludeCreatedFrom / excludeCreatedTo (ISO-8601), landingPageUrl, pageIds (up to 3), previews:true for cover and play links (best-effort), count 1-100 and cursor. Suggestions only: nothing is added to any ad. Read-only, 0 credits.",
+    description: "The creatives TikTok RECOMMENDS for an existing Upgraded Smart+ ad group, before you build or add to its ad. channelType OWN_CONTENT (strong posts and Creative Library assets from your linked accounts), CREATOR_CONTENT (creator content from TikTok One, Content Suite and authorized posts) or AIGC (new creatives TikTok generates for your destination). Optional: identityType + identityId (BC_AUTH_TT also needs identityAuthorizedBcId), productSpecificType for a catalog campaign (PRODUCT_SET + productSetId, CUSTOMIZED_PRODUCTS + productIds up to 20), excludeCreators, excludePostTexts (up to 500, 200 characters each), excludeCreatedFrom / excludeCreatedTo (ISO-8601), landingPageUrl, pageIds (up to 3), previews:true for cover and play links (best-effort), count 1-100 and cursor. Suggestions only: nothing is added to any ad. Read-only, free.",
     inputSchema: {
       adGroupId: z.string().describe('the Smart+ ad group id'),
       channelType: z.enum(['OWN_CONTENT', 'CREATOR_CONTENT', 'AIGC']).describe('which kind of recommendation'),
@@ -26504,7 +26639,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('tiktok_smart_campaign_quota', {
     title: 'TikTok Smart+ campaign quota',
-    description: "How many ACTIVE Upgraded Smart+ campaigns this TikTok ad account may run (TikTok's dynamic quota), how many it runs now, how many more it can start, and the ids of the active ones. Ask before building a Smart+ campaign; when it is full, pausing or deleting an active one frees a slot. Read-only, 0 credits.",
+    description: "How many ACTIVE Upgraded Smart+ campaigns this TikTok ad account may run (TikTok's dynamic quota), how many it runs now, how many more it can start, and the ids of the active ones. Ask before building a Smart+ campaign; when it is full, pausing or deleting an active one frees a slot. Read-only, free.",
     inputSchema: { advertiserId: ttAdvertiserArg },
     outputSchema: { total: z.number().nullable().optional(), used: z.number().nullable().optional(), available: z.number().nullable().optional(), usedCampaignIds: z.array(z.string()).optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -26512,7 +26647,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('tiktok_ads_attribution_windows', {
     title: 'TikTok attribution windows for an ad setup',
-    description: "Which ATTRIBUTION WINDOWS (click-through, engaged view-through, view-through) and event counts (EVERY / ONCE) TikTok allows for an ad setup, and its defaults, before building a Smart+ ad group. Pass objectiveType (APP_PROMOTION + appPromotionType, WEB_CONVERSIONS or LEAD_GENERATION), promotionType and optimizationGoal (INSTALL, IN_APP_EVENT, VALUE, CONVERT); optional campaignType, promotionTargetType, optimizationEvent, appId, selfAttributionEnabled. Then set the windows with create_tiktok_smart_ad_group. Read-only, 0 credits.",
+    description: "Which ATTRIBUTION WINDOWS (click-through, engaged view-through, view-through) and event counts (EVERY / ONCE) TikTok allows for an ad setup, and its defaults, before building a Smart+ ad group. Pass objectiveType (APP_PROMOTION + appPromotionType, WEB_CONVERSIONS or LEAD_GENERATION), promotionType and optimizationGoal (INSTALL, IN_APP_EVENT, VALUE, CONVERT); optional campaignType, promotionTargetType, optimizationEvent, appId, selfAttributionEnabled. Then set the windows with create_tiktok_smart_ad_group. Read-only, free.",
     inputSchema: {
       objectiveType: z.enum(['APP_PROMOTION', 'WEB_CONVERSIONS', 'LEAD_GENERATION']).describe('campaign objective'),
       appPromotionType: z.enum(['APP_INSTALL', 'APP_RETARGETING', 'MINIS']).optional().describe('required with APP_PROMOTION'),
@@ -26531,7 +26666,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('list_tiktok_ads_coupons', {
     title: 'TikTok new-advertiser coupons',
-    description: "TikTok's NEW-ADVERTISER INCENTIVE COUPONS on a TikTok ad account: each coupon's type (spend X get Y, tiered, or a direct discount), how it pays (ad credit, rebate, discount), status, spend so far and the next tier, credit left, dates, and where it applies. stage ALL (default), ACCUMULATING or CONSUMING; language for names and links. Needs TikTok's Incentive permission, which Hermoso holds (a TikTok Ads connection made before 2026-12-13 must be reconnected once to carry it), and TikTok also allowlists each ad account for it, through a TikTok representative; a refusal says which in plain words. Read-only, 0 credits.",
+    description: "TikTok's NEW-ADVERTISER INCENTIVE COUPONS on a TikTok ad account: each coupon's type (spend X get Y, tiered, or a direct discount), how it pays (ad credit, rebate, discount), status, spend so far and the next tier, credit left, dates, and where it applies. stage ALL (default), ACCUMULATING or CONSUMING; language for names and links. Needs TikTok's Incentive permission, which Hermoso holds (a TikTok Ads connection made before 2026-12-13 must be reconnected once to carry it), and TikTok also allowlists each ad account for it, through a TikTok representative; a refusal says which in plain words. Read-only, free.",
     inputSchema: {
       stage: z.enum(['ALL', 'ACCUMULATING', 'CONSUMING']).optional().describe('default ALL'),
       language: z.string().optional().describe('de, en, es, es-419, id, id-ID, pt-BR, ru, th, vi, vi-VN or zh (default en)'),
@@ -26543,7 +26678,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
 
   server.registerTool('tiktok_ads_rebate_offers', {
     title: 'TikTok rebate offers for a new advertiser',
-    description: "TikTok's REBATE OFFERS for a new advertiser: for an objective and optimization goal, each offer's exact daily budget, 7-day window and the number of results TikTok guarantees (it may pay ad credits for a shortfall, and only when the ad group budget EXACTLY matches). objectiveType WEB_CONVERSIONS (CONVERT, CLICK), LEAD_GENERATION (LEAD_GENERATION, LEADS, CONVERT) or TRAFFIC (CLICK, TRAFFIC_LANDING_PAGE_VIEW, ENGAGEMENT_SESSION). Needs TikTok's Incentive permission, which Hermoso holds (a TikTok Ads connection made before 2026-12-13 must be reconnected once to carry it), and TikTok also allowlists each ad account for it, through a TikTok representative; a refusal says which in plain words. Read-only, 0 credits.",
+    description: "TikTok's REBATE OFFERS for a new advertiser: for an objective and optimization goal, each offer's exact daily budget, 7-day window and the number of results TikTok guarantees (it may pay ad credits for a shortfall, and only when the ad group budget EXACTLY matches). objectiveType WEB_CONVERSIONS (CONVERT, CLICK), LEAD_GENERATION (LEAD_GENERATION, LEADS, CONVERT) or TRAFFIC (CLICK, TRAFFIC_LANDING_PAGE_VIEW, ENGAGEMENT_SESSION). Needs TikTok's Incentive permission, which Hermoso holds (a TikTok Ads connection made before 2026-12-13 must be reconnected once to carry it), and TikTok also allowlists each ad account for it, through a TikTok representative; a refusal says which in plain words. Read-only, free.",
     inputSchema: {
       objectiveType: z.enum(['WEB_CONVERSIONS', 'TRAFFIC', 'LEAD_GENERATION']).describe('campaign objective'),
       optimizationGoal: z.enum(['CONVERT', 'CLICK', 'LEAD_GENERATION', 'LEADS', 'TRAFFIC_LANDING_PAGE_VIEW', 'ENGAGEMENT_SESSION']).describe('must fit the objective'),
@@ -26568,7 +26703,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       catalogEnabled: z.boolean().optional().describe('preview a catalog ad'),
       catalogId: z.string().optional().describe('required with catalogEnabled; from list_tiktok_ads_catalogs'),
       catalogAuthorizedBcId: z.string().optional().describe('the Business Center that owns catalogId'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { previewType: z.string().optional(), previewLink: z.string().optional(), validFor: z.string().optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -26585,7 +26720,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       landingPageUrls: z.array(z.string()).optional().describe('full http(s) landing page URLs to check'),
       location: z.string().optional().describe('ONE 2-letter country code the ad will run in, e.g. US; required to submit'),
       isEcommerce: z.boolean().optional().describe('true when the material is for a catalog or TikTok Shop ad'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { taskId: z.string().optional(), taskStatus: z.string().nullable().optional(), results: z.array(z.any()).optional(), summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -26606,7 +26741,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       isPromotionalCampaign: z.boolean().optional().describe('promotion campaign settings; App Install campaigns only'),
       poNumber: z.string().optional().describe('purchase order number for invoices'),
       confirm: z.boolean().optional().describe('required when the edit raises spend, or the campaign is switched on'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { summary: z.string().optional(), verified: z.boolean().optional(), raisesSpend: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26640,7 +26775,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       scaleBudgetSetting: spScale.optional().describe('required to switch SCALE_BUDGET on'),
       budgetMode: z.enum(['BUDGET_MODE_DYNAMIC_DAILY_BUDGET', 'BUDGET_MODE_DAY']).optional().describe('with budgetAutoAdjustStrategy; omit to have it set for you'),
       confirm: z.boolean().optional().describe('required when the edit raises spend, or the ad group is on'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { summary: z.string().optional(), verified: z.boolean().optional(), raisesSpend: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26677,7 +26812,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       utmParams: z.array(z.object({ key: z.string(), value: z.string() })).optional().describe('URL parameters, up to 14; WEB_CONVERSIONS campaigns'),
       adConfiguration: z.record(z.any()).optional().describe('other TikTok ad_configuration fields to change; the rest of the stored configuration is kept'),
       confirm: z.boolean().optional().describe('required when the ad is switched on'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { summary: z.string().optional(), verified: z.boolean().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26691,7 +26826,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       ids: z.union([z.string(), z.array(z.string())]).describe('one or more Smart+ ids at that level, up to 20; from list_tiktok_smart_campaigns'),
       status: z.enum(['ENABLE', 'DISABLE', 'DELETE']).describe('ENABLE starts spend (needs confirm); DISABLE pauses; DELETE is permanent (needs confirm)'),
       confirm: z.boolean().optional().describe('required for ENABLE (real money) and DELETE (permanent)'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { summary: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -26701,7 +26836,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok campaign (forced paused)',
     description: 'Create the top tier of a TikTok ad — the campaign, which fixes the OBJECTIVE everything under it optimises toward. CREATED PAUSED AND THERE IS NO OVERRIDE, and TikTok is the one platform where that is NOT the vendor’s own behaviour: TikTok creates ENABLED by default, so Hermoso forces operation_status DISABLE and overrides a caller who asks for ENABLE. It spends nothing until set_tiktok_ads_status(confirm:true). OBJECTIVES that create cleanly, each proven with a real create: TRAFFIC (the default), REACH, VIDEO_VIEWS, ENGAGEMENT, WEB_CONVERSIONS, LEAD_GENERATION, APP_INSTALL, PRODUCT_SALES, CONVERSIONS. RF_REACH (Reach & Frequency) also works but ONLY with budgetMode BUDGET_MODE_INFINITE — TikTok’s own words are "The budget type for Reach & Frequency must be unlimited". Five further values sit in TikTok’s schema enum and are REFUSED BY NAME with the reason (CATALOG_SALES is retired, SHOP_PURCHASES needs TikTok Shop on the advertiser, and APP_PROMOTION / RF_ENGAGEMENT / RF_APP_INSTALL are withheld) — the server owns that list, so a refusal names its cause and is TikTok’s restriction rather than a Hermoso fault. budgetMode is BUDGET_MODE_DAY (the default), BUDGET_MODE_TOTAL, BUDGET_MODE_DYNAMIC_DAILY_BUDGET or BUDGET_MODE_INFINITE. A campaign alone can never serve: build an ad group under it, then an ad. The result is READ BACK from TikTok and says so when the read-back could not be run. Before building on an account for the first time, run the ad account health check, which says whether it can run ads (status, payment method, spending limit, rejected ads).',
     inputSchema: {
-      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       name: z.string().optional().describe('the campaign name in TikTok Ads Manager; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       objective: z.string().optional().describe('default TRAFFIC. e.g. TRAFFIC, REACH, VIDEO_VIEWS, ENGAGEMENT, WEB_CONVERSIONS, LEAD_GENERATION, APP_INSTALL, PRODUCT_SALES, CONVERSIONS — or RF_REACH with budgetMode BUDGET_MODE_INFINITE. The server validates it and refuses an unavailable one BY NAME with TikTok’s reason.'),
       budgetMode: z.string().optional().describe('default BUDGET_MODE_DAY — or BUDGET_MODE_TOTAL / BUDGET_MODE_DYNAMIC_DAILY_BUDGET / BUDGET_MODE_INFINITE. RF_REACH requires BUDGET_MODE_INFINITE.'),
@@ -26717,7 +26852,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok ad group (targeting, budget, bidding, schedule)',
     description: 'Create an ad group under an existing TikTok campaign — the tier that holds the budget, the bid, the placements, the schedule and ALL the targeting. CREATED PAUSED with no override (TikTok would otherwise create it ENABLED, and a live ad group under a paused campaign is exactly how spend escapes a one-level pause); it spends nothing until set_tiktok_ads_status(confirm:true). TIKTOK REQUIRES THIRTEEN FIELDS TOGETHER and its error names only the FIRST missing one per round trip, so the server checks the whole set locally and refuses with EVERY absentee at once — which matters here because QPS is 1 and each round trip costs a second. Sensible defaults are supplied for placement, pacing, promotion type, schedule type, optimization goal, billing event, bid type and budget mode, and the start time defaults to now, so what you must supply is budget and LOCATION: locationIds is effectively mandatory (TikTok: "‘location_ids’ or ‘zipcode_ids’ must be specified") and comes from search_tiktok_ads_targeting(kind:"location"). Resolve interest and language ids the same way — a guessed id either fails the create or targets the wrong people, silently. CONVERSION CAMPAIGNS (WEB_CONVERSIONS / CONVERSIONS / PRODUCT_SALES / LEAD_GENERATION) NEED A PIXEL: set optimizationGoal CONVERT, pass pixelId AND optimizationEvent, and billingEvent OCPM — TikTok pairs a billing event with every goal MANUALLY and derives nothing, so the server supplies the right one if you leave it out. Without a pixel TikTok refuses with "Please select a pixel." The result is READ BACK from TikTok, and the pixel and event it reports are the STORED ones.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       campaignId: z.string().describe('the campaign this ad group belongs to'),
       name: z.string().optional().describe('ad group name in TikTok Ads Manager; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       locationIds: z.array(z.string()).describe('REQUIRED in practice — ids from search_tiktok_ads_targeting(kind:"location"); TikTok refuses an ad group without them'),
@@ -26758,7 +26893,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List a TikTok advertiser\u2019s conversion pixels',
     description: 'List the conversion pixels on a TikTok ad account, each with the EVENTS it can optimise toward — which is the difference between "a pixel exists" and "this campaign can actually optimise". Call it before building any conversion campaign (WEB_CONVERSIONS, CONVERSIONS, PRODUCT_SALES, LEAD_GENERATION): those need optimizationGoal CONVERT, which TikTok refuses without a pixel. Only an event reported under optimizationEvent can be used — TikTok returns none for PAGE_VIEW because it "cannot be used for optimization". An EMPTY event list is not proof a pixel is idle: TikTok refreshes pixel event data every 2-4 hours, so a pixel that started firing recently still reports []. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       pixelId: z.string().optional().describe('filter to one pixel'),
       name: z.string().optional().describe('fuzzy name filter'),
     },
@@ -26821,7 +26956,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Estimate TikTok Reach & Frequency inventory',
     description: 'Reach & Frequency INVENTORY ESTIMATE — how many people TikTok can reach, for what budget, at what frequency, over a fixed window, before anything is booked. THIS IS THE ONLY SANCTIONED SOURCE of the three numbers create_tiktok_ads_rf_ad_group needs (budget, purchasedImpression, purchasedReach), and that matters because TikTok does NOT refuse a reservation outside the range it estimated — it silently books its own maximum instead, so an invented number buys something nobody asked for. IMPRESSIONS AND REACH COME BACK IN THOUSANDS (110 means 110,000) and the create takes the same unit, so pass them back UNSCALED. Fix ONE of the three with rfPurchasedType (FIXED_BUDGET / FIXED_SHOW / FIXED_REACH) and TikTok predicts the other two; omit it to get the whole range. Reach & Frequency is ALLOWLIST-ONLY per ad account. Read-only, free, books nothing.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       locationIds: z.array(z.string()).describe('REQUIRED, and from ONE country or region only — ids from search_tiktok_ads_targeting(kind:"location")'),
       scheduleStartTime: z.string().describe('"YYYY-MM-DD HH:00:00" UTC. R&F is booked in whole days IN THE TARGET REGION’S time zone expressed as UTC, so an advertiser in UTC-5 starting Nov 3 passes "2020-11-03 05:00:00" — not midnight.'),
       scheduleEndTime: z.string().describe('"YYYY-MM-DD HH:59:59" UTC. On THIS endpoint the window may not exceed 30 days (the create allows 90).'),
@@ -26851,7 +26986,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Book a TikTok Reach & Frequency ad group (confirm-gated)',
     description: 'Create the ad group of a REACH & FREQUENCY campaign. THIS IS THE ONE OBJECT HERMOSO CREATES THAT CANNOT BE BORN PAUSED, and that is TikTok’s doing, not ours: /adgroup/rf/create/ publishes no operation_status anywhere in its parameter table, so there is no field to force — and an R&F ad group is a RESERVATION whose budget locks 5 minutes before delivery. So it needs confirm:true, and WITHOUT confirm NOTHING IS CREATED: you get the sentence describing exactly what would be booked, which you must show the user before asking for a yes. The three reservation numbers must come from tiktok_ads_rf_inventory_estimate — TikTok silently books its own maximum rather than refusing a number outside the estimated range. REACH & FREQUENCY IS ALLOWLIST-ONLY PER AD ACCOUNT: TikTok requires the advertiser to be allowlisted by a TikTok representative and to have signed a Commercial Contract for Branding, no API reports that status, and if TikTok refuses this the remedy is a conversation with the rep rather than a different field.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       campaignId: z.string().describe('an RF_REACH campaign (create_tiktok_ads_campaign with objective RF_REACH and budgetMode BUDGET_MODE_INFINITE)'),
       name: z.string().optional().describe('ad group name in TikTok Ads Manager; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       locationIds: z.array(z.string()).describe('one country or region only'),
@@ -26917,7 +27052,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'What one TikTok Instant Form asks',
     description: 'The questions a TikTok Instant Form asks — which is exactly the set of columns download_tiktok_ads_leads will return. It is NOT a fixed schema: it is whatever that form was built to ask, so read it before promising a user which fields their leads carry. leadSource DIRECT_MESSAGE reads the fields collected in the associated Business Account’s direct messages instead, and takes no pageId (TikTok says it is "not supported" there). Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       pageId: z.string().optional().describe('the Instant Form, from list_tiktok_ads_lead_forms. Required for INSTANT_FORM.'),
       leadSource: z.string().optional().describe('INSTANT_FORM (default) or DIRECT_MESSAGE'),
     },
@@ -26931,7 +27066,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Download the leads from a TikTok lead ad',
     description: 'DOWNLOAD THE ACTUAL LEADS — the names, emails and phone numbers people entered in a TikTok Instant Form. REGION IS REQUIRED AND THERE IS NO "ALL": TikTok keeps US, EEA/CH/UK and everywhere-else leads in three SEPARATE stores and returns only the one you name, so asking for the wrong one returns an empty file that reads exactly like "this ad got no leads". Run it once per region if the ad targets more than one. TikTok restricts lead download to ad-account ADMINS, so a refusal is a Business Center role rather than a broken connection and reconnecting will not fix it. Hermoso creates the download task, polls it and parses the CSV in ONE call because TikTok expires the generated file after 10 minutes. A task that has not finished, or a file TikTok zipped because it exceeded 10MB, is reported as "could not read" — never as "no leads". THE ROWS ARE PERSONAL DATA. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       region: z.string().describe('REQUIRED. "us" = the United States · "eu" = the EEA, Switzerland and the UK · "other" = every country EXCEPT those — "other" is a third bucket, NOT "everywhere". Check the ad group’s targeting if unsure.'),
       pageId: z.string().optional().describe('every lead on one Instant Form, from list_tiktok_ads_lead_forms'),
       adId: z.string().optional().describe('just that ad’s leads. Pass this OR pageId, never both — they are different scopes and TikTok would pick for you.'),
@@ -26948,7 +27083,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create, read or delete a TikTok TEST lead',
     description: 'TikTok’s own test-lead mechanism — the way to prove a lead pipeline works end to end WITHOUT waiting for a real person to fill in a form, and the exact twin of testEventCode on send_tiktok_ads_events. action "create" makes one, "get" reads the existing one, "delete" removes it. A test lead flows through the SAME download path as a real one (so download_tiktok_ads_leads is provably wired), carries obviously-dummy campaign and ad-group names so it can never be mistaken for a customer, spends nothing and reaches nobody. TikTok allows EXACTLY ONE test lead per Instant Form, so delete the existing one before creating another. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       action: z.enum(['create', 'get', 'delete']).describe('create | get | delete'),
       pageId: z.string().optional().describe('the Instant Form, from list_tiktok_ads_lead_forms — required for create/get on an INSTANT_FORM'),
       leadId: z.string().optional().describe('required for delete — get it from action:"get"'),
@@ -26964,7 +27099,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Send server-side conversion events to TikTok (Events API 2.0)',
     description: 'SERVER-SIDE CONVERSION TRACKING — report a purchase, signup, form submission or lead to TikTok straight from a server, so TikTok can attribute it and optimise delivery toward it. This is what makes a pixel useful: a pixel with no events is inert, and a conversion campaign optimising toward an event nobody sends has nothing to learn from. ALWAYS OFFER testEventCode FIRST: an event carrying it lands in the Test Events tab of Events Manager and is EXCLUDED from reporting, attribution and optimisation, whereas an event sent WITHOUT it is a real, permanent conversion that TikTok will optimise against and that NO endpoint deletes. The code is copied out of Events Manager in a browser (open the pixel or event set > Test Events > the code button under "Test Server Events") and no API mints one, exactly like a Spark Ads authorization code. eventTime is a Unix timestamp in SECONDS — milliseconds are refused here for free, because TikTok accepts them and reads them as a date tens of thousands of years away, so the event is silently attributed to nothing. Emails, phones and external ids are trimmed, lower-cased, E.164-normalized and SHA-256 hashed by Hermoso exactly as TikTok specifies before anything leaves the process; a value that is already a 64-character hash is passed through untouched, so nothing is ever double-hashed. A phone with no "+" country code is refused rather than guessed. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       eventSource: z.enum(['web', 'app', 'offline', 'crm']).describe('web = a website pixel · app = a mobile app (TikTok gates this behind an allowlist) · offline = a physical store · crm = lead events from a CRM'),
       eventSourceId: z.string().describe('web: the pixel CODE from list_tiktok_ads_pixels (NOT the pixelId) · app: the TikTok App ID · offline: the Offline Event Set ID · crm: the CRM Event Set ID'),
       testEventCode: z.string().optional().describe('from Events Manager > Test Events. WITH it nothing reaches reporting or optimisation; WITHOUT it these are real permanent conversions. Offer it before sending anything live.'),
@@ -26991,7 +27126,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List a TikTok advertiser’s custom audiences',
     description: 'The custom audiences on a TikTok ad account — retargeting pools built from real behaviour (website pixel, app activity, ad engagement, organic posts, leads, shop activity) plus any lookalike grown from them. Until this existed, TikTok targeting through Hermoso was interests-and-geo only. THE FIELD THAT DECIDES EVERYTHING IS usableInAdGroups: TikTok takes up to 48 HOURS to process a new audience, so isValid:false immediately after creation is the normal processing window rather than a failure, and only a valid audience changes delivery. ownership tells you whether this advertiser owns the audience or another one shared it. detail:true with audienceIds reads /dmp/custom_audience/get/ instead — adding the rule, the auto-refresh setting and any error message TikTok recorded. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       audienceIds: z.array(z.string()).optional().describe('up to 100 ids'),
       detail: z.boolean().optional().describe('needs audienceIds — reads TikTok’s audience-detail endpoint instead, adding the rule and any error message it recorded'),
       page: z.number().optional().describe('page number, from 1'), pageSize: z.number().optional().describe('up to 100'),
@@ -27332,7 +27467,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Read the comments on a TikTok ad group’s ads',
     description: 'The public comments people have left on your TikTok ads — the read that finally makes TikTok comment moderation possible through Hermoso, where Meta and YouTube moderation already shipped. Covers both paid-impression ads and Spark Ads. TWO THINGS ARE NOT NEGOTIABLE AND BOTH COME FROM TIKTOK: comments are scoped to an AD GROUP and to nothing else (their search_field accepts the single value ADGROUP_ID, so there is no way to ask for one ad or a whole campaign — get ad group ids from list_tiktok_ads_campaigns), and startTime->endTime may span AT MOST 30 DAYS. That 30-day cap is not in TikTok’s parameter table, and asking for more answers an opaque "The maximum allowed time span is 30 days" — so an empty result means "none in these 30 days", never "none ever", and covering a longer period means one call per slice. Every row carries what the other tools need: commentId, adId, tiktokItemId, identityId and identityType, plus hitBlockedWord (caught by your blocked-word list), isPinned, likes, replies, and canDelete — TikTok’s own per-comment answer to whether YOU may delete it, which is false for anything a member of the public wrote. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       adgroupId: z.string().describe('REQUIRED — from list_tiktok_ads_campaigns. TikTok offers no other way to scope a comment read.'),
       startTime: z.string().describe('YYYY-MM-DD. At most 30 days before endTime — TikTok refuses a wider window.'),
       endTime: z.string().describe('YYYY-MM-DD'),
@@ -27507,7 +27642,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload a video or image into a TikTok advertiser’s asset library',
     description: 'Put a finished creative onto the TikTok AD ACCOUNT so an ad can point at it — this is the bridge between making an ad and running one, and create_tiktok_ads_ad has no other source for the ids it needs. Pass the public https url of a Hermoso render (every render already is one) or any other public https file; TikTok fetches it from its own servers, so a local path, a data: url or anything on http:// is refused here for free. A VIDEO UPLOAD ALSO UPLOADS ITS OWN COVER and hands back coverImageId — pass that straight to create_tiktok_ads_ad as imageIds, because TikTok requires a cover on a video ad and rejects any whose dimensions differ from the video. CHECK usableInAds BEFORE BUILDING THE AD: TikTok happily accepts a creative it will then refuse to build an ad from, and says so only in this flag — a 720x1280 render is fine and a 496x864 one is not, so a false here means re-render larger, and the note says so. Uploading the same file twice is fine; TikTok refuses a repeated file NAME, so leave fileName out unless you want a specific label in TikTok Ads Manager. Free — TikTok charges nothing for storage and Hermoso bills no credits for this.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts — omit only when exactly one is reachable'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       kind: z.enum(['video', 'image']).optional().describe('default video'),
       url: z.string().describe('public https url of the file. A Hermoso render url works as-is; for a local or external file run upload_file first to get one.'),
       fileName: z.string().optional().describe('the label in TikTok Ads Manager. Omit it and a unique one is derived — TikTok rejects a DUPLICATE name on the same advertiser, so an explicit name that has been used before is refused.'),
@@ -27541,7 +27676,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       status: z.enum(['VALIDATING', 'VALIDATE_SUCCESS', 'VALIDATE_FAIL', 'AUDIT_SUCCESS', 'AUDIT_FAIL']).optional().describe('VALIDATING, VALIDATE_SUCCESS, VALIDATE_FAIL, AUDIT_SUCCESS or AUDIT_FAIL; omit for all'),
       playableId: z.string().optional().describe('one playable id to read'), name: z.string().optional().describe('filter by playable name'),
       page: z.number().optional().describe('page number, from 1'), limit: z.number().optional().describe('1-100, default 20'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { advertiserId: z.string().optional(), count: z.number().optional(), total: z.number().optional(), playables: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -27553,7 +27688,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       playableId: z.string().describe('from list_tiktok_ads_playables'),
       confirm: z.boolean().optional().describe('true to delete'),
       confirmName: z.string().optional().describe('optional name check for the playable being deleted; confirm:true is the gate'),
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
     },
     outputSchema: { playableId: z.string().optional(), deleted: z.boolean().optional(), verdict: z.string().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -27562,7 +27697,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok ad',
     description: 'Create the ad itself — the creative that runs under an existing TikTok ad group. CREATED PAUSED with no override (TikTok’s own default is ENABLED); it spends nothing until set_tiktok_ads_status(confirm:true), and TikTok additionally reviews it before it can ever show. WHERE THE CREATIVE COMES FROM: run upload_tiktok_ads_creative on a finished Hermoso render (or any public https video) and pass back the videoId AND the coverImageId it returns as imageIds — a TikTok video ad needs BOTH, and TikTok rejects any cover whose dimensions differ from the video, so the video’s own cover is the only one that reliably fits. A videoId with no imageIds is refused here, for free. AN IDENTITY IS MANDATORY AND HAS NO DEFAULT: identityId AND identityType both come from list_tiktok_ads_identities and the ad appears publicly as that TikTok account, so let the USER pick and never guess — the call is refused outright without either. SPARK ADS — RUN A REAL ORGANIC POST INSTEAD: pass tiktokItemId (from list_tiktok_ads_identity_posts or list_tiktok_ads_spark_posts) INSTEAD OF videoId, and the ad IS that TikTok post, keeping its own comments, likes and shares under the account that made it. Spark needs an identityType of TT_USER, BC_AUTH_TT or AUTH_CODE — never CUSTOMIZED_USER, which is a Custom Identity and cannot carry one. THIS MATTERS BEYOND STYLE: TikTok is phasing Custom Identity out — ad accounts created on or after January 15, 2026 cannot create non-Spark ads at all, and existing accounts can no longer create them either, for any ad group delivering to Automatic or Select Placement with TikTok included (only Pangle / Global App Bundle campaigns are unaffected). Defaults: adFormat SINGLE_VIDEO, callToAction LEARN_MORE. THE STATUS IS READ BACK FROM TIKTOK’S OWN STORED ROW, never assumed: if it comes back anything other than DISABLE the note is a Warning: warning that the ad would serve the moment its campaign is enabled — print that verbatim and act on it before touching anything above it.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       adgroupId: z.string().describe('the ad group whose targeting, budget and schedule this ad runs under'),
       name: z.string().optional().describe('the ad name in TikTok Ads Manager — not the copy people see; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       identityId: z.string().describe('REQUIRED — from list_tiktok_ads_identities; the TikTok account the ad posts as'),
@@ -27589,7 +27724,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a TikTok ad',
     description: 'EDIT an existing TikTok ad in place — its ad text, call-to-action, landing URL, URL parameters (UTMs), name, video and cover, carousel sound or Instant Form — instead of deleting and rebuilding it, which throws away its review history and delivery learning. Only the fields you pass change. TikTok blanks any field a full update leaves out, so Hermoso rebuilds the edit from TikTok’s own stored copy of the ad and lays your changes over it; a text/name/media-only edit uses TikTok’s incremental mode. An ad that is SWITCHED ON needs confirm:true, because the change reaches real viewers once TikTok accepts it (and TikTok reviews it again); a paused ad edits freely. A CTA change also clears a dynamic-CTA portfolio, which TikTok would otherwise show instead, and the reply says so. The result is READ BACK from TikTok field by field — relay `verified` and the note as given. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       adId: z.string().describe('the ad to edit, from list_tiktok_ads_campaigns'),
       name: z.string().optional().describe('the ad name in TikTok Ads Manager'),
       adText: z.string().optional().describe('the copy people read, 1-100 characters, no emoji'),
@@ -27613,7 +27748,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Preview a TikTok ad',
     description: 'See a TikTok ad the way it renders on TikTok: pass adId for an EXISTING ad (the link works for 30 days), or a videoId with displayName and adText to preview a video BEFORE any ad is built (24 hours). TikTok also returns its own fix-it tips per placement (for example a resolution that is too low) — relay them. Read-only, free, spends nothing.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       adId: z.string().optional().describe('preview an existing ad'),
       videoId: z.string().optional().describe('preview a video before building the ad (from upload_tiktok_ads_creative)'),
       displayName: z.string().optional().describe('the brand name shown on the ad, 1-40 characters (video preview)'),
@@ -27631,7 +27766,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('tiktok_ads_review_info', {
     title: 'Why a TikTok ad was rejected',
     description: 'TikTok’s own review verdict for up to 100 ads: approved everywhere (ALL_AVAILABLE), approved for only some of its targeting (PART_AVAILABLE — with the placements, locations, ages or operating systems it is barred from), or rejected (UNAVAILABLE) — with TikTok’s REASONS and its SUGGESTED FIX per piece of content. Use it whenever an ad is not running or the user asks why it was rejected; fix it with update_tiktok_ads_ad. list_tiktok_ads_campaigns(includeReview:true) attaches the same verdict to every ad. Read-only, free.',
-    inputSchema: { advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'), adIds: z.array(z.string()).describe('1-100 ad ids from list_tiktok_ads_campaigns') },
+    inputSchema: { advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'), adIds: z.array(z.string()).describe('1-100 ad ids from list_tiktok_ads_campaigns') },
     outputSchema: { advertiserId: z.string().optional(), ads: z.array(z.any()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -27643,7 +27778,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'TikTok creative fatigue',
     description: 'Is a creative WEARING OUT? TikTok’s own creative-fatigue verdict per creative per day over the last 14 days, with spend and cost per conversion — the signal to make a fresh variation and swap it in. TikTok computes it for Upgraded Smart+ ad groups: pass the adgroupId and Hermoso reads every creative (ad material) in it, or name adMaterialIds. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       adgroupId: z.string().describe('a Smart+ ad group (list_tiktok_smart_campaigns)'),
       adMaterialIds: z.array(z.string()).optional().describe('optional; default every creative in the ad group'),
       startDate: z.string().optional().describe('YYYY-MM-DD, within the last 14 days (default 7 days ago)'),
@@ -27659,7 +27794,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'TikTok per-second video retention',
     description: 'Per-SECOND performance for TikTok ad videos — which second viewers swipe away on, the share still watching at 2s and 3s, and the biggest single drop: the hook read for the next variation. reportType AD (default) reads ads by adIds, adgroupIds or campaignIds with per-second views, clicks, drop-offs, likes and shares; reportType VIDEO reads ONE video’s lifetime retain/drop-off curve by videoId. Covers the first 60 seconds; data lags about an hour; an ad that never served has none. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       reportType: z.enum(['AD', 'VIDEO']).optional().describe('AD (default) reads ads by adIds, adgroupIds or campaignIds; VIDEO reads one video by videoId'),
       adIds: z.array(z.string()).optional().describe('ad ids to read (AD report)'), adgroupIds: z.array(z.string()).optional().describe('ad group ids to read (AD report)'), campaignIds: z.array(z.string()).optional().describe('campaign ids to read (AD report)'),
       videoId: z.string().optional().describe('VIDEO report: one video id from upload_tiktok_ads_creative'),
@@ -27676,7 +27811,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Find TikTok ad music',
     description: 'TikTok’s ad-cleared music for the ad account — the sound a CAROUSEL ad needs (musicId on create_tiktok_ads_ad with adFormat CAROUSEL_ADS). Search by keyword, get recommendations for 2-35 already-uploaded carousel images (imageUrls), look up musicIds, or read the liked / history / your-uploads lists (searchType); scene CREATIVE_ASSET lists the creative-tools library instead. Preview URLs last 12 hours. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       scene: z.enum(['CAROUSEL_ADS', 'CREATIVE_ASSET']).optional().describe('CAROUSEL_ADS when searching; CREATIVE_ASSET for the creative-tools library'),
       keyword: z.string().optional().describe('search text for the music library'),
       imageUrls: z.array(z.string()).optional().describe('2-35 URLs of images already uploaded to the ad account'),
@@ -27694,7 +27829,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'TikTok trending hashtags',
     description: 'TikTok’s OWN first-party trending hashtags, through the TikTok Ads connection: kind "hashtags" lists the top hashtags by country, industry category (e.g. FOOD_AND_BEVERAGE, BEAUTY_AND_PERSONAL_CARE, TECHNOLOGY, or ALL) and period (1DAY/7DAY/30DAY/120DAY) with rank, rank change, views, posts and top countries; "hashtag_detail" gives one hashtag’s 30-day trend and audience ages; "hashtag_videos" gives the top videos using up to 10 hashtags. A detail or video read must use the SAME countryCode and dateRange the hashtag was listed with. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       kind: z.enum(['hashtags', 'hashtag_detail', 'hashtag_videos']).optional().describe('default hashtags'),
       countryCode: z.string().optional().describe('2-letter, default US'),
       category: z.string().optional().describe('industry category, default ALL'),
@@ -27736,7 +27871,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       ...MANAGE_BRAND,
       videoIds: z.array(z.string()).optional().describe('post ids to read; omit for the newest posts'),
       maxCount: z.number().optional().describe('1-20, default 20'),
-      cursor: z.string().optional().describe('pagination cursor from the previous reply, to fetch the next page'),
+      cursor: z.union([z.string(), z.number()]).optional().describe('pagination cursor from the previous reply, to fetch the next page'),
       insights: z.boolean().optional().describe('false = counters only (no retention/traffic/audience)'),
     },
     outputSchema: { videos: z.array(z.any()).optional(), cursor: z.any().optional(), hasMore: z.boolean().optional(), note: z.string().optional() },
@@ -27777,7 +27912,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok automated rule (created turned OFF)',
     description: 'AUTOMATED RULES — a standing instruction TikTok runs on the user’s ad account on TIKTOK’S schedule, with nobody watching. WHAT A RULE CAN DO UNATTENDED, depending on its actions: pause a campaign / ad group / ad (TURN_OFF), email a report (MESSAGE), LOWER a daily budget, lifetime budget or bid (DECREASE) — or TURN AN OBJECT BACK ON and RAISE a budget or bid (TURN_ON, INCREASE, ADJUST_TO). The second group is standing permission to spend the user’s money without anyone present, on objects the rule re-selects at every execution, so treat it as such and say so before creating one. EVERY RULE IS CREATED TURNED OFF AND READ BACK TO PROVE IT: TikTok publishes no status field on its create and its own example shows a fresh rule running, so Hermoso creates it and disarms it in a second call — and if that second call fails the reply says LOUDLY that a live rule is on the account and how to switch it off. ARMING IS A SEPARATE ACT (set_tiktok_ads_rule_status), which is what makes the rule inspectable in between. An INCREASE or DECREASE must carry value.limit; TikTok requires it and it IS the safety rail — an increase without a ceiling ratchets upward every time the rule fires. TWO THINGS TIKTOK ITSELF PUBLISHES ABOUT THIS ENDPOINT: it is "supported exclusively for direct advertisers" and says SaaS platforms managing multiple advertisers cannot use it, so it may simply be refused for this account — that is THEIR restriction, not a broken connection and no reconnect changes it; and every notification it generates goes to the developer address registered on the app rather than to the user, so tiktok_ads_rule_results is the only place they will see what a rule did. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       name: z.string().describe('what this rule is called in TikTok Ads Manager — up to 512 characters'),
       applyObjects: z.array(z.object({
         dimension: z.enum(['CAMPAIGN', 'ADGROUP', 'AD']).describe('level the rule watches: CAMPAIGN, ADGROUP or AD'),
@@ -27812,7 +27947,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Replace a TikTok automated rule’s definition',
     description: 'Replace an automated rule’s WHOLE definition. TikTok’s update is a full replace rather than a patch, so send every field the rule should keep — anything omitted is gone. IF THE RULE IS CURRENTLY RUNNING AND THE NEW VERSION CAN START OR RAISE SPEND, this arms it the moment it saves, so it takes the same confirm:true plus confirmScope echo as arming one: an edit must never be a route by which a harmless rule becomes a spending rule behind a gate it passed when it meant something else. A rule that is currently OFF needs no gate here, because arming it later runs the gate against the new definition. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       ruleId: z.string().describe('from list_tiktok_ads_rules'),
       name: z.string().describe('rule name; the update replaces the whole rule, so send the name again'),
       applyObjects: z.array(z.record(z.any())).describe('same shape as create_tiktok_ads_rule'),
@@ -27834,7 +27969,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List TikTok automated rules, classified by whether they can spend',
     description: 'THE AUTOMATED RULES RUNNING ON A TIKTOK AD ACCOUNT, and — the part that matters — which of them can move money. Every row carries canSpend, the specific actions that put it there (armingActions), whether its reach is UNBOUNDED (a rule targeting "all active campaigns" re-resolves that set at every run, so it covers campaigns created after it was written), and a scopeToken. That token is what set_tiktok_ads_rule_status wants echoed back before it will arm a spending rule, and it is computed from the rule AS TIKTOK STORES IT — so it also detects a rule that has been edited in TikTok Ads Manager since it was read. The reply leads with the rules that are armed AND able to spend, because "what is running on my account that I am not watching" is the actual question. Pass ruleIds for specific rules, or filter by status / dimension / name. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       ruleIds: z.array(z.string()).optional().describe('specific rules — omit to list them all'),
       status: z.enum(['ON', 'OFF', 'DELETED']).optional().describe('ON, OFF or DELETED; omit for all'),
       dimension: z.enum(['CAMPAIGN', 'ADGROUP', 'AD']).optional().describe('level the rule watches: CAMPAIGN, ADGROUP or AD'),
@@ -27854,7 +27989,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'What TikTok’s automated rules actually did',
     description: 'EVERY EXECUTION OF THE USER’S AUTOMATED RULES — when each ran, what it acted on and what it changed. THIS IS THE ONLY PLACE THEY WILL SEE IT: TikTok routes rule notification emails to the developer address registered on the app rather than to the advertiser, so an armed rule can pause campaigns or raise budgets on their account and nothing reaches their inbox. Call it with no ids to list executions (optionally filtered by rule, action, dimension or a UTC time window); pass ruleId AND execId TOGETHER, both taken from one row of that list, for the detail of a single run — TikTok keys a result on the pair, so half of one is refused rather than answered about the wrong thing. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       ruleId: z.string().optional().describe('for the DETAIL of one run — must be sent with execId from the same row'),
       execId: z.string().optional().describe('for the DETAIL of one run — must be sent with ruleId from the same row'),
       status: z.enum(['ON', 'OFF', 'DELETED']).optional().describe('ON, OFF or DELETED; status of the rules whose runs are listed'),
@@ -27876,7 +28011,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Arm, disarm or delete a TikTok automated rule',
     description: 'TURN_ON IS THE SWITCH THAT HANDS A RULE TO TIKTOK TO RUN UNATTENDED, and it is gated in two classes because the two are not the same act. A rule whose only actions are TURN_OFF, MESSAGE or a DECREASE cannot start or raise spend — the worst it does is under-deliver, which is recoverable by turning it off — so it needs confirm:true and nothing else. A rule that can TURN_ON an object or INCREASE / ADJUST_TO a budget or bid is standing permission to spend real money with nobody present, so it needs confirm:true AND confirmScope set to the scopeToken that list_tiktok_ads_rules prints. That token is computed from the rule AS TIKTOK STORES IT: confirm:true proves the caller meant to arm SOMETHING, and only the echo proves they aimed at the rule they actually inspected rather than one a teammate has edited since. CALLING WITHOUT THE GATE CHANGES NOTHING and returns the sentence describing exactly what the rule will be able to do — show the user that, get an unambiguous yes, then confirm. TURN_OFF and DELETE only ever reduce what runs unattended, so both take confirm:true and no echo; prefer TURN_OFF, because TikTok publishes no way to restore a deleted rule and turning one off is reversible. THE ANSWER IS THE READ-BACK: the result carries the status TikTok stored per rule, and says so when it could not confirm. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       ruleIds: z.array(z.string()).describe('the rules to change'),
       operateType: z.enum(['TURN_ON', 'TURN_OFF', 'DELETE']).describe('TURN_ON = start running it unattended; TURN_OFF = stop, reversible; DELETE = remove, NOT reversible'),
       confirm: z.boolean().optional().describe('REQUIRED true for every operation — call without it first to see what would happen'),
@@ -27892,7 +28027,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Put objects under a TikTok automated rule, or take them out',
     description: 'Bind campaigns, ad groups or ads to an EXISTING automated rule, or unbind them from one. BINDING TO A RULE THAT IS RUNNING AND ABLE TO SPEND puts those objects under standing permission to have their budget or bid raised, which is the same act as arming the rule for them — so it takes the same confirm:true plus confirmScope echo, computed from the rule as TikTok stores it. UNBINDING only ever narrows a rule’s reach and needs neither. TikTok answers a bind with an empty body, so the result is read back off the rule rather than taken from the 200. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       ruleId: z.string().describe('from list_tiktok_ads_rules'),
       dimension: z.enum(['CAMPAIGN', 'ADGROUP', 'AD']).describe('level of the objects in dimensionIds: CAMPAIGN, ADGROUP or AD'),
       dimensionIds: z.array(z.string()).describe('the objects to bind or unbind'),
@@ -27910,7 +28045,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Create a Meta automated rule (created switched OFF)",
     description: "AUTOMATED RULES ON META — a standing instruction META runs on the user's ad account on its own schedule, with nobody watching: \"pause any ad set whose cost per result is over $X today\", \"raise the budget 20% when ROAS is above 3, at most once a day, never above $200\". Meta runs these rules itself (Ads Manager > Automated rules shows them too). EVERY RULE IS CREATED SWITCHED OFF and read back from Meta to prove it; switching it on is a separate act (set_meta_ad_rule_status). Actions: pause, enable, notify, or change a budget/bid by a percent or amount. A rule that RAISES needs a limit (the ceiling), and the reply says plainly what it will be able to do unattended. Money values are in the account currency's BASE UNIT (for USD 1000 = $10.00), as Meta defines them. Conditions take any Meta rule filter field; for anything the plain fields cannot say, pass Meta's raw evaluationSpec / executionSpec / scheduleSpec. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       name: z.string().describe("the rule's name in Ads Manager"),
       scope: z.object({ level: z.enum(["campaign", "adset", "ad"]).optional().describe("campaign, adset or ad: every object at that level, INCLUDING ones created later (Meta re-resolves it each run)"), ids: z.array(z.string()).optional().describe("a FIXED list of campaign, ad set or ad ids instead of a level"), campaignIds: z.array(z.string()).optional().describe("only objects under these campaigns"), adsetIds: z.array(z.string()).optional().describe("only ads under these ad sets"), nameContains: z.string().optional().describe("only objects whose name contains this"), statuses: z.array(z.string()).optional().describe("effective_status values, e.g. [\"ACTIVE\"]") }).optional().describe("what the rule looks at: level or ids (Meta requires one)"),
       conditions: z.array(z.object({ field: z.string().optional().describe("any Meta rule filter field, as Meta spells it: spent, cost_per, cpa, cpc, cpm, ctr, results, impressions, frequency, website_purchase_roas, mobile_app_purchase_roas, cost_per_purchase_fb, cost_per_lead_fb, today_spent, yesterday_spent, lifetime_spent, daily_budget, hours_since_creation …"), operator: z.string().optional().describe("GREATER_THAN, LESS_THAN, EQUAL, NOT_EQUAL, IN_RANGE, NOT_IN_RANGE, IN, NOT_IN, CONTAIN, NOT_CONTAIN"), value: z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))]).optional().describe("a number, or [low, high] for IN_RANGE. MONEY IS IN THE CURRENCY BASE UNIT: for USD 1000 = $10.00") })).optional().describe("when it acts (all must hold)"),
@@ -27932,7 +28067,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "List Meta automated rules, and which can raise spend",
     description: "The automated rules on a Meta ad account — including ones made in Ads Manager — each with what it does in one sentence, whether it is ON, whether it CAN RAISE SPEND (canSpend, armingActions), whether its reach grows, and its scopeToken (what set_meta_ad_rule_status wants echoed back to switch on a rule that can raise spend). Also returns the ad account's caps on rules. Pass ruleId for one rule. Read-only. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       ruleId: z.string().optional().describe("rule id from list_meta_ad_rules"),
     },
     annotations: {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
@@ -27944,7 +28079,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Change a Meta automated rule",
     description: "Change a rule's name, what it looks at (send scope, conditions and window TOGETHER — Meta replaces the whole evaluation), its action and/or its schedule. Never changes whether it is on (set_meta_ad_rule_status does). IF THE RULE IS ON and the new version can raise spend, this takes confirm:true plus confirmScope for the NEW version and is checked against the account caps: an edit is never a way round the switch-on gate. The answer is Meta's stored rule, read back. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       ruleId: z.string().describe("rule id from list_meta_ad_rules"),
       name: z.string().optional(),
       scope: z.object({ level: z.enum(["campaign", "adset", "ad"]).optional().describe("campaign, adset or ad: every object at that level, INCLUDING ones created later (Meta re-resolves it each run)"), ids: z.array(z.string()).optional().describe("a FIXED list of campaign, ad set or ad ids instead of a level"), campaignIds: z.array(z.string()).optional().describe("only objects under these campaigns"), adsetIds: z.array(z.string()).optional().describe("only ads under these ad sets"), nameContains: z.string().optional().describe("only objects whose name contains this"), statuses: z.array(z.string()).optional().describe("effective_status values, e.g. [\"ACTIVE\"]") }).optional().describe("what the rule looks at: level or ids (Meta requires one)"),
@@ -27957,8 +28092,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
       evaluationSpec: z.record(z.any()).optional().describe("advanced: Meta's raw evaluation_spec, passed through as given (overrides the plain fields)"),
       executionSpec: z.record(z.any()).optional().describe("advanced: Meta's raw execution_spec, passed through as given (overrides the plain fields)"),
       scheduleSpec: z.record(z.any()).optional().describe("advanced: Meta's raw schedule_spec, passed through as given (overrides the plain fields)"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
-      confirmScope: z.string().optional().describe("the scopeToken the list tool (or the refusal) prints; required with confirm when the rule can raise spend"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
+      confirmScope: z.string().optional().describe("the scopeToken the list or the refusal prints; with confirm when the rule can raise spend"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true},
   }, wrap(async (a) => {
@@ -27969,11 +28104,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Switch a Meta automated rule on or off",
     description: "ENABLED hands the rule to Meta to run unattended. A rule that can only pause, lower or notify needs confirm:true. A rule that can switch something ON or RAISE a budget/bid needs confirm:true AND confirmScope (the scopeToken from list_meta_ad_rules, computed from the rule as Meta stores it), and is refused if its worst case breaks the ad account's caps (set_meta_ad_rule_limits). Calling without them changes nothing and returns exactly what the rule would do — show the user, get a yes, then confirm. DISABLED is the brake: never gated. The answer is the status read back from Meta. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       ruleId: z.string().describe("rule id from list_meta_ad_rules"),
       status: z.enum(["ENABLED", "DISABLED"]).describe("ENABLED or DISABLED"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
-      confirmScope: z.string().optional().describe("the scopeToken the list tool (or the refusal) prints; required with confirm when the rule can raise spend"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
+      confirmScope: z.string().optional().describe("the scopeToken the list or the refusal prints; with confirm when the rule can raise spend"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true},
   }, wrap(async (a) => {
@@ -27984,7 +28119,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Delete a Meta automated rule",
     description: "Permanently delete a rule (Meta publishes no restore; switching it off is the reversible choice). Needs confirm:true. Read back from Meta to prove it is gone. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       ruleId: z.string().describe("rule id from list_meta_ad_rules"),
       confirm: z.boolean().optional().describe("required: deleting cannot be undone"),
     },
@@ -27997,11 +28132,11 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Dry-run (or run now) a Meta automated rule",
     description: "DRY RUN BY DEFAULT: Meta's own preview of which campaigns / ad sets / ads pass the rule right now, with names and budgets — nothing changes. Use it before switching a rule on, and to sanity-check money units. dryRun:false asks Meta to RUN it now (Meta runs a switched-off rule by hand too), so it takes the same gate as switching on; the run is asynchronous, read it with meta_ad_rule_history. Schedule rules only. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       ruleId: z.string().describe("rule id from list_meta_ad_rules"),
       dryRun: z.boolean().optional().describe("default true; false runs it for real"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
-      confirmScope: z.string().optional().describe("the scopeToken the list tool (or the refusal) prints; required with confirm when the rule can raise spend"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
+      confirmScope: z.string().optional().describe("the scopeToken the list or the refusal prints; with confirm when the rule can raise spend"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
   }, wrap(async (a) => {
@@ -28012,7 +28147,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "What Meta's automated rules did",
     description: "Every run Meta recorded — for one rule (ruleId) or the whole ad account — with what each changed and the rule as it was at that run. Filter by objectId, action (CHANGED_BUDGET, PAUSED, UNPAUSED, CHANGED_BID …) or hideNoChanges. Read-only. Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       ruleId: z.string().optional().describe("rule id from list_meta_ad_rules"),
       objectId: z.string().optional().describe("only runs that touched this object"),
       action: z.string().optional().describe("CHANGED_BUDGET, CHANGED_BID, PAUSED, UNPAUSED, NOT_CHANGED, ERROR, EMAIL …"),
@@ -28029,7 +28164,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: "Caps on what Meta rules may raise",
     description: "The ad account's caps on automated rules: the most a rule may raise one budget/bid in a day (default 100%), the most rules may add to budgets in a day, and the highest budget a rule may set. A rule whose worst case breaks them cannot be switched on. Tightening needs nothing; LOOSENING needs confirm:true. The reply names any rule already ON that now exceeds them (Meta keeps running it until switched off). Free.",
     inputSchema: {
-      adAccountId: z.string().describe("Meta ad account id (act_… or the bare number) from list_meta_ads; required — every rule lives on one ad account"),
+      adAccountId: z.string().describe("Meta ad account id from list_meta_ads; required"),
       maxRaisePercentPerDay: z.number().nullable().optional().describe("the most rules may raise ONE budget or bid in a day, percent (default 100); null removes it"),
       maxRaiseAmountPerDay: z.number().nullable().optional().describe("the most rules may ADD to budgets across the account in a day, account currency; null = no cap"),
       maxBudget: z.number().nullable().optional().describe("no rule may raise a budget above this, account currency; null = no cap"),
@@ -28089,8 +28224,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
       schedule: z.object({ everyMinutes: z.number().optional().describe("15 to 10080; default 60"), days: z.array(z.number()).optional().describe("weekdays 0-6 (0 = Sunday); default every day"), quietHours: z.object({ start: z.string().optional().describe("HH:MM"), end: z.string().optional().describe("HH:MM") }).optional().describe("a window in which it never acts, e.g. 22:00-07:00"), timezone: z.string().optional().describe("IANA name; default the ad account's") }).optional().describe("when Hermoso runs it"),
       caps: z.object({ maxChangesPerDay: z.number().optional().describe("how often this rule may change the same object in a day, 1-48 (default 1)"), maxRaisePerDay: z.number().optional().describe("the most this rule may add to budgets in a day, account currency") }).optional().describe("this rule's own caps"),
       approval: z.object({ required: z.boolean().optional().describe("true (default when approval is given) holds every SCHEDULED change for a person's approval; false removes the step"), timeoutMinutes: z.number().optional().describe("15-10080, default 1440 (a day): how long a proposal waits"), onTimeout: z.enum(["skip", "apply"]).optional().describe("skip (default: nothing changes) or apply (applied as if approved)") }).nullable().optional().describe("OPTIONAL approval step: a scheduled run proposes instead of acting and the brand's alert channels get a one-click approval link; decide with google_ads_rule_approvals. null removes it. A run by hand is never held. Off unless set"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
-      confirmScope: z.string().optional().describe("the scopeToken the list tool (or the refusal) prints; required with confirm when the rule can raise spend"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
+      confirmScope: z.string().optional().describe("the scopeToken the list or the refusal prints; with confirm when the rule can raise spend"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true},
   }, wrap(async (a) => {
@@ -28103,8 +28238,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       ruleId: z.string().describe("rule id from list_google_ads_rules (gr_…)"),
       status: z.enum(["ENABLED", "DISABLED"]).describe("ENABLED or DISABLED"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
-      confirmScope: z.string().optional().describe("the scopeToken the list tool (or the refusal) prints; required with confirm when the rule can raise spend"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
+      confirmScope: z.string().optional().describe("the scopeToken the list or the refusal prints; with confirm when the rule can raise spend"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false},
   }, wrap(async (a) => {
@@ -28129,8 +28264,8 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       ruleId: z.string().describe("rule id from list_google_ads_rules (gr_…)"),
       dryRun: z.boolean().optional().describe("default true"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
-      confirmScope: z.string().optional().describe("the scopeToken the list tool (or the refusal) prints; required with confirm when the rule can raise spend"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
+      confirmScope: z.string().optional().describe("the scopeToken the list or the refusal prints; with confirm when the rule can raise spend"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
   }, wrap(async (a) => {
@@ -28145,7 +28280,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
       rule: z.record(z.any()).optional().describe('an unsaved rule: the body create_google_ads_rule takes'),
       days: z.number().optional().describe('how many past days, 1-30 (default 7)'),
       customerId: z.string().optional().describe('Google Ads account id, for an unsaved rule'),
-      loginCustomerId: z.string().optional().describe('manager (MCC) account id, when the account is managed through one'),
+      loginCustomerId: z.string().optional().describe('manager id, if managed through one'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/google-ads/rules/backtest', a); return ok(d.note || 'Done.', d); }));
@@ -28185,7 +28320,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     inputSchema: {
       runId: z.string().optional().describe("from google_ads_rule_history; default the latest live run with changes"),
       ruleId: z.string().optional().describe("rule id from list_google_ads_rules (gr_…)"),
-      confirm: z.boolean().optional().describe("true once the user has said yes to exactly what the refusal described"),
+      confirm: z.boolean().optional().describe("true once the user agreed to what the refusal described"),
     },
     annotations: {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
   }, wrap(async (a) => {
@@ -28212,7 +28347,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List TikTok Offline Event sets',
     description: 'The Offline Event sets on a TikTok ad account — the containers real-world conversions are reported into: an in-store purchase, a phone booking, a signed contract, a call-centre sale. An id here is what send_tiktok_ads_offline_events reports into, and what send_tiktok_ads_events wants as eventSourceId when eventSource is "offline". The reply also counts how many are AUTO-TRACKING, which matters because an auto-tracking set is attached to every campaign created afterwards and TikTok caps an advertiser at ten of them. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       eventSetIds: z.array(z.string()).optional().describe('filter to specific sets'),
       name: z.string().optional().describe('filter by exact name'),
     },
@@ -28227,7 +28362,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create, rename or delete a TikTok Offline Event set',
     description: 'Create, rename or delete an Offline Event set — the container in-store and other real-world conversions are reported into. AUTOTRACKING IS A STANDING SETTING RATHER THAN A PROPERTY OF THIS SET: with it on, EVERY campaign created under this advertiser afterwards attributes to it automatically, including campaigns nobody has thought of yet. TikTok caps an advertiser at ten auto-tracking sets, and once that is reached a non-auto-tracking set cannot be switched over until one is deleted — so leave it off unless the user means it. DELETING is confirm-gated, and not because of the container: every conversion already reported into it stops being available to reporting and optimisation, campaigns tracking it lose their attribution, and TikTok publishes no undelete. A create is READ BACK from TikTok, because the create response is only an id and never the stored row. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       action: z.enum(['create', 'update', 'delete']).describe('create, update or delete (delete needs confirm)'),
       eventSetId: z.string().optional().describe('required for update and delete — from list_tiktok_ads_offline_event_sets'),
       name: z.string().optional().describe('required for create; max 40 characters, and TikTok refuses a name already used on the account'),
@@ -28245,7 +28380,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Report in-store and other real-world conversions to TikTok',
     description: 'REPORT REAL-WORLD CONVERSIONS — an in-store purchase, a phone booking, a signed contract — so TikTok can attribute them to the ads that caused them and optimise delivery toward them. This is what makes a TikTok campaign measurable for a business whose sale does not happen on a website. Emails and phone numbers are normalized and SHA-256 hashed by Hermoso exactly as TikTok specifies before anything leaves the process, using the SAME implementation as send_tiktok_ads_events; a value that is already a 64-character hash is passed through untouched, and a phone with no "+" country code is refused rather than guessed. EITHER emails OR phone_numbers is REQUIRED on every event — an offline conversion identifying nobody is attributed to nothing. Warning: THE TIMESTAMP IS AN ISO-8601 STRING HERE ("2026-08-19T19:11:01Z"), NOT the Unix-seconds NUMBER that send_tiktok_ads_events takes: TikTok accepts a wrong-shaped one, reads it as some other date and attributes the conversion to nothing, so it is refused here for free. Warning: THERE IS NO TEST MODE: TikTok documents test_event_code on Events API 2.0 and on NEITHER offline endpoint, so everything sent here is a real, permanent conversion that no endpoint deletes. To rehearse the pipeline first, send the same events through send_tiktok_ads_events with eventSource "offline", the same event set id and a testEventCode from Events Manager — those land in the Test Events tab and are excluded from reporting, attribution and optimisation. Warning: REPORTING NEEDS A ROLE, NOT JUST A CONNECTION: TikTok requires the connected user to be an ADMIN or OPERATOR of that advertiser account: the same token can create and delete Offline Event SETS and still be refused on the events themselves. If that happens Hermoso says so plainly rather than telling anyone to reconnect, because reconnecting cannot grant a role; it has to change in TikTok Business Center. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       eventSetId: z.string().describe('the Offline Event Set these belong to — from list_tiktok_ads_offline_event_sets'),
       events: z.array(z.object({
         event: z.string().describe('one of TikTok’s supported offline events, CASE SENSITIVE: Purchase, Contact, Subscribe, Lead, AddPaymentInfo, AddToCart, ApplicationApproval, AddToWishlist, CompleteRegistration, Download, InitiateCheckout, Search, ViewContent, StartTrial, SubmitApplication, CustomizeProduct, FindLocation, Schedule. TikTok publishes a CLOSED list here and no custom-event mechanism, unlike web events.'),
@@ -28265,7 +28400,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List TikTok CRM Event sets',
     description: 'The CRM Event sets on a TikTok ad account. A CRM Event Set is where LEAD-LIFECYCLE events go — a lead that became qualified, booked a demo, or closed — and sending those back with send_tiktok_ads_events (eventSource "crm", eventSourceId = the set’s id) is what lets TikTok optimise a LEAD_GENERATION campaign toward leads that actually convert rather than toward form fills. An advertiser is capped at fifty sets. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       eventSetIds: z.array(z.string()).optional().describe('filter to specific sets — TikTok accepts at most 50 ids'),
       name: z.string().optional().describe('filter by exact name'),
     },
@@ -28280,7 +28415,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok CRM Event set',
     description: 'Create a CRM Event set — the container for lead-lifecycle events, and the id send_tiktok_ads_events needs as eventSourceId when eventSource is "crm". Making one is how a LEAD_GENERATION campaign stops optimising toward form fills and starts optimising toward leads that qualify and close. Warning: TIKTOK PUBLISHES CREATE AND LIST FOR THESE AND NOTHING ELSE — no update and no delete anywhere in its API reference — so a set made here is PERMANENT, in the same way a TikTok pixel is, and an advertiser is capped at fifty with no API way to free a slot. Name it something the user will still recognise in a year. Free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       name: z.string().describe('max 40 characters; TikTok trims it and refuses a duplicate. There is no way to rename or delete it afterwards.'),
     },
     outputSchema: { advertiserId: z.string().optional(), eventSetId: z.string().nullable().optional(), name: z.string().optional(), createTime: z.string().nullable().optional(), verified: z.boolean().optional(), note: z.string().optional() },
@@ -28293,7 +28428,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Activate, pause or delete TikTok campaigns / ad groups / ads',
     description: 'THE ONE SWITCH THAT ARMS REAL MONEY ON TIKTOK. Pass level ("campaign", "adgroup" or "ad"), the ids, and a status: ENABLE starts real spend on the next auction, DISABLE stops it, DELETE removes the objects (TikTok models removal as a STATUS — it publishes no delete verb — which is why delete_tiktok_ads_object is a thin wrapper over this same route). DISABLE runs at once. ENABLE and DELETE need confirm:true; without it nothing changes and you get the sentence saying what would happen: for DELETE get the user’s yes first, for ENABLE follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show that sentence) before sending confirm:true. EVERY TIER HAS TO BE ENABLED FOR AN IMPRESSION TO SERVE: Hermoso creates all three paused, so enabling the campaign alone does nothing while its ad group and ad are still disabled, and each level is a separate call. Ids can be passed in bulk, but TikTok’s QPS is 1 and calls are serialized, so a long list is simply slow. THE ANSWER IS THE READ-BACK: the result carries what TikTok STORED per id, plus a note when the read-back did not return every id — repeat that rather than the status you asked for.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       level: z.enum(['campaign', 'adgroup', 'ad']).describe('which tier the ids belong to'),
       ids: z.array(z.string()).describe('the campaign / ad group / ad ids to change'),
       status: z.enum(['ENABLE', 'DISABLE', 'DELETE']).describe('ENABLE = start real spend; DISABLE = stop; DELETE = remove (TikTok has no delete verb, removal is a status)'),
@@ -28309,7 +28444,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Change a TikTok campaign or ad group budget',
     description: 'Change the budget on a TikTok campaign (level:"campaign") or ad group (level:"adgroup"), in the advertiser’s own currency. Raising it needs confirm:true: without it nothing changes and you get the old and new amounts — follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show that sentence) before sending confirm:true. Lowering it runs at once. Everything Hermoso creates on TikTok is forced paused, so a budget change on one of those spends nothing; on an object somebody has ENABLED it takes effect on the next auction, and LOWERING the budget is the fastest way to slow real money down short of set_tiktok_ads_status(status:"DISABLE"). The new budget is READ BACK from TikTok — report what it returns, not what you sent, and say so plainly when the read-back could not confirm it.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       level: z.enum(['campaign', 'adgroup']).optional().describe('which tier holds the budget — default campaign'),
       id: z.string().describe('the campaign or ad group id'),
       budget: z.number().describe('the new budget in the advertiser’s own currency — must be above zero'),
@@ -28347,7 +28482,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete TikTok campaigns / ad groups / ads',
     description: 'Remove TikTok campaigns, ad groups or ads. TIKTOK HAS NO DELETE VERB — removal is modelled as a STATUS, exactly like Reddit — so this posts to the same route as set_tiktok_ads_status with status:"DELETE" rather than being a second implementation with its own rules. It is permanent, TikTok publishes no undelete, and it needs confirm:true; calling it WITHOUT confirm changes nothing and returns the sentence naming how many objects go, which is what you show the user first. TikTok does NOT document whether removing a campaign takes its ad groups and ads with it — each carries its own status — so remove the children yourself if they should go too, and VERIFY with list_tiktok_ads_campaigns afterwards rather than assuming a cascade either way. TO STOP DELIVERY WITHOUT DESTROYING ANYTHING, use set_tiktok_ads_status(status:"DISABLE"): that is reversible and this is not.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       level: z.enum(['campaign', 'adgroup', 'ad']).describe('which tier the ids belong to'),
       ids: z.array(z.string()).describe('the campaign / ad group / ad ids to remove'),
       confirm: z.boolean().optional().describe('REQUIRED true — the removal is permanent'),
@@ -28390,7 +28525,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Search TikTok One for creators to work with',
     description: 'Search TikTok One for creators, filtered by audience size, engagement rate, median and average views, starting price, language, content and industry category, and by their FOLLOWERS’ country, gender split and age band. FOUR THINGS THAT ARE EASY TO GET WRONG AND ARE ALL REFUSED FOR FREE BEFORE THE CALL: countryCodes is required; every country in ONE search must come from the same regional category, which TikTok defines as the US, Europe (DE/ES/FR/GB/IT) and everywhere else, so a US+UK search has to be two searches; engagement rates are 0-1 rather than percentages, so 5% is 0.05; and stateProvinces works only when the country is exactly US. THIS IS NOT A TIKTOK SEARCH: it sees only creators who have JOINED the Creator Marketplace, so a narrow filter set empties fast and the fix is to widen the follower or engagement range rather than to conclude the category is empty. Profile image URLs carry their own expiry, so show them and do not store them. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       countryCodes: z.array(z.string()).describe('REQUIRED, and all from ONE regional category: US | Europe (DE ES FR GB IT) | other (AE AR AU BR CA CO EG ID IL JP KR MX MY PH SA SG TH TR TW VN)'),
       stateProvinces: z.array(z.string()).optional().describe('US only, and only when countryCodes is exactly ["US"]'),
       keywordSearch: z.string().optional().describe('fuzzy match, ≤100 characters'),
@@ -28422,7 +28557,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Read TikTok’s Creator Leaderboard',
     description: 'The creators ranking highest on TikTok’s own Creator Leaderboard for one category over one week or month; up to 100, best first, with how far each moved since the previous period. US ONLY: TikTok publishes ranking data for no other country. labelId must MATCH rankingType: BRANDED_CONTENT takes an INDUSTRY label and ORGANIC_CONTENT takes a CONTENT label, both from list_tiktok_creator_labels(labelType:"RANKING"): and the mismatch is refused here rather than at TikTok, which reports it only as an invalid field. A leaderboard is a SNAPSHOT taken when the rank was generated, so TikTok warns a creator may still appear under a label they have since lost. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       rankingType: z.enum(['BRANDED_CONTENT', 'ORGANIC_CONTENT']).describe('BRANDED_CONTENT needs an industry label, ORGANIC_CONTENT a content label'),
       timePeriod: z.enum(['WEEK', 'MONTH']).describe('ranking period: WEEK or MONTH'),
       lookback: z.enum(['ONE', 'TWO', 'THREE']).describe('ONE is the most recent completed period'),
@@ -28443,7 +28578,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Check whether TikTok handles have joined TikTok One',
     description: 'Whether particular TikTok handles have joined TikTok One, up to 20 at a time, with each answered IN (can be invited), NOT_IN (a real account that has not joined) or INVALID (not a handle TikTok knows). WORTH CALLING BEFORE INVITING ANYONE: a creator who has not joined cannot be invited, and TikTok reports that as a 200 with the handle in a failed list rather than as an error; so an unchecked invite looks like it worked and quietly reached nobody. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       handles: z.array(z.string()).describe('TikTok usernames WITHOUT the @, max 20'),
     },
     outputSchema: { ttoAccountId: z.string().optional(), creators: z.array(z.any()).optional(), invitable: z.number().optional(), note: z.string().optional() },
@@ -28456,7 +28591,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List TikTok One brand profiles',
     description: 'The Brand Profiles on a TikTok One account. A Brand Profile is what a creator sees when they open an invite link; name, industry, logo, website and optionally the brand’s own TikTok account; and a brand-level campaign cannot exist without one. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       brandProfileIds: z.array(z.string()).optional().describe('filter, max 20'),
       page: z.number().optional().describe('page number, from 1'), pageSize: z.number().optional().describe('rows per page'),
     },
@@ -28473,7 +28608,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok One brand profile',
     description: 'Create a Brand Profile on a TikTok One account; the identity creators see when they open an invite link. THE NAME, INDUSTRY AND LOGO ARE PERMANENT: TikTok marks all three "cannot be updated" and publishes no brand-profile update endpoint anywhere in its API, so a profile is authored exactly once and a typo has to be lived with. Confirm all three with the user before calling. The logo must be a 1:1 image under 5MB at a publicly reachable URL, and the website must start with https. Adding tiktokAccountUrl lets creators see the brand’s own TikTok account on the profile, which TikTok says improves how many of them take the invitation seriously. Free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       brandName: z.string().describe('PERMANENT: ≤60 characters'),
       brandIndustryId: z.string().describe('PERMANENT: TikTok’s Brand Profile industry id'),
       brandWebsite: z.string().describe('must start with https://'),
@@ -28490,7 +28625,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List TikTok One creator campaigns',
     description: 'The TikTok One creator campaigns on this account, each with its invite link, the creators invited, the videos linked so far, the ad accounts that automatically receive Spark Ads rights, and the COUNTRY CODES that tiktok_tto_campaign_report needs. TWO TIKTOK BEHAVIOURS WORTH KNOWING: it pages five at a time, which is its own maximum rather than ours, and it defaults to campaignType CAMPAIGN: so a brand-level campaign is invisible here unless you ask for BRAND_LINK explicitly. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       campaignIds: z.array(z.string()).optional().describe('max 5'),
       campaignType: z.enum(['CAMPAIGN', 'BRAND_LINK']).optional().describe('TikTok defaults to CAMPAIGN: ask for BRAND_LINK to see brand-level ones'),
       page: z.number().optional().describe('page number, from 1'), pageSize: z.number().optional().describe('1-5'),
@@ -28508,7 +28643,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a TikTok One creator campaign',
     description: 'Create a TikTok One creator campaign and get the invite link creators tag their videos with. TWO SHAPES, AND THEY NEED DIFFERENT FIELDS: campaignType "CAMPAIGN" invites named creators by handle and produces a campaign-level link; campaignType "BRAND_LINK" requires a brandProfileId, takes no handles at all, and produces one open link anyone can tag a video with. THE FIELD WITH LASTING CONSEQUENCES IS advertiserIds: naming ad accounts means every video a creator links to this campaign AUTOMATICALLY grants those accounts Spark Ads rights for sparkAdsAuthorizationDays and is synced into their creative library; that is standing permission rather than a one-off, and TikTok requires the days whenever advertiserIds is given. sendNotification puts an invitation in a real creator’s TikTok inbox and is OFF unless you ask for it; without it the creators see the invitation only if you share the link yourself. Handles TikTok rejects come back in a failed list rather than as an error, so the reply reports which ones were ACTUALLY invited rather than which ones were asked for. Free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       campaignType: z.enum(['CAMPAIGN', 'BRAND_LINK']).optional().describe('default CAMPAIGN'),
       campaignName: z.string().optional().describe('required for CAMPAIGN; shown to creators, ≤120 characters: TikTok suggests [product name - product description]'),
       campaignDescription: z.string().optional().describe('≤1000 characters: positioning, audience, core features'),
@@ -28531,7 +28666,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add creators or ad accounts to a TikTok One campaign',
     description: 'Add creators or ad accounts to an existing TikTok One campaign. IT ONLY EVER ADDS: TikTok appends what you pass to what the campaign already holds and publishes nothing that removes either, so there is no way to un-invite a creator or unlink an ad account through the API: the reply therefore reports what the campaign NOW HOLDS rather than what you sent. The name, description, brand and anchor cannot be changed after creation at all; TikTok’s own create endpoint accepts a campaign_id and then ignores every field except the account and the handles, which is why a rename is impossible rather than merely unsupported here. handleNames is not accepted on a BRAND_LINK campaign, because a brand-level link is open to whoever opens it. Free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       campaignId: z.string().describe('TikTok One campaign id from list_tiktok_tto_campaigns'),
       campaignType: z.enum(['CAMPAIGN', 'BRAND_LINK']).optional().describe('default CAMPAIGN'),
       handleNames: z.array(z.string()).optional().describe('creators to ADD: max 100, CAMPAIGN only'),
@@ -28548,7 +28683,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Ask a creator to link a video to a TikTok One campaign',
     description: 'Ask a creator to link one of their public videos to a TikTok One campaign, or withdraw that request. THIS PUTS A NOTIFICATION IN A REAL PERSON’S TIKTOK INBOX, AND REPEATING IT IS A REMINDER RATHER THAN A RETRY: TikTok refuses a second LINK within 24 hours of the last, allows at most two reminders in total, and counts them; so never re-send after a transient failure without reading list_tiktok_tto_link_requests first. REVOKE has its own one-way rule: it works only while the creator has neither accepted nor rejected, TikTok allows it once per request, and there is no un-revoke. TikTok also refuses a video already linked to any other campaign, and refuses one whose creator was never invited. Free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       campaignId: z.string().describe('TikTok One campaign the video is linked to, from list_tiktok_tto_campaigns'),
       videoId: z.string().describe('the creator’s public video: from list_tiktok_tto_campaigns or tiktok_tto_campaign_report'),
       action: z.enum(['LINK', 'REVOKE']).optional().describe('default LINK; a second LINK is a REMINDER'),
@@ -28563,7 +28698,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List TikTok One video-linking requests',
     description: 'Every video-linking request on this TikTok One account and where each one stands; waiting on the creator, approved, rejected or withdrawn; plus how many reminders are left on it. READ THIS BEFORE RE-SENDING ANYTHING: a second LINK is a reminder into a stranger’s inbox and TikTok caps them at two. Rows also carry the link request id, which the invited creator needs if they want to answer through their own TikTok One tools. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       campaignIds: z.array(z.string()).optional().describe('max 50'),
       handles: z.array(z.string()).optional().describe('max 50'),
       campaignType: z.enum(['CAMPAIGN', 'BRAND_LINK']).optional().describe('omit to see every campaign'),
@@ -28582,7 +28717,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Report on a TikTok One creator campaign',
     description: 'How each creator video on a TikTok One campaign actually performed, with EVERY HEADLINE METRIC SPLIT ORGANIC VERSUS PAID: views, reach, engagement rate, likes, comments, shares, favourites, completion rate, average view time; plus audience breakdowns and any anchor clicks. That split is the question an influencer campaign exists to answer: did the creator’s own audience carry the video, or did the media spend. Give startDate and endDate TOGETHER to also get day-by-day figures; giving one without the other is refused, because TikTok requires each whenever the other is present. TikTok reports one country per call and will only accept one of the CAMPAIGN’s own countries, so it is read off the campaign rather than guessed. Two TikTok behaviours worth passing on: reporting is backfilled if a creator tags a video retroactively, and campaigns created through the API do NOT show their reporting on the TikTok One website, so this is the only place it appears. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       campaignId: z.string().describe('TikTok One campaign id from list_tiktok_tto_campaigns'),
       countryCode: z.string().optional().describe('one of the campaign’s own country codes: resolved automatically when it has only one'),
       startDate: z.string().optional().describe('YYYY-MM-DD (UTC+0), paired with endDate: together they add per-day figures'),
@@ -28603,7 +28738,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Ask a TikTok One creator for Spark Ads authorization',
     description: 'Ask the creator of a campaign video for Spark Ads authorization, so the brand can run their organic post as an ad. THIS IS THE ONLY WAY TO OBTAIN A SPARK ADS CODE WITHOUT THE CREATOR PASTING ONE OUT OF THE TIKTOK APP BY HAND: once they accept, get_tiktok_tto_spark_authorization hands back the code that authorize_tiktok_ads_spark_post takes, which then makes the post usable by create_tiktok_ads_ad. THE NUMBER OF DAYS IS A REQUEST, NOT A SETTING: TikTok says the creator picks the actual window when approving, so read the granted dates back rather than assuming what was asked for. action "EXTEND" lengthens an authorization the creator has already approved. TikTok returns no confirmation body for this call, so the state in the reply was read back separately rather than echoed. Free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       videoId: z.string().describe('a video the creator has already linked to the campaign'),
       authorizationDays: z.number().optional().describe('1-365, TikTok defaults to 30: a REQUEST, not a guarantee'),
       action: z.enum(['EXTEND']).optional().describe('EXTEND adds the days to an authorization already approved'),
@@ -28618,7 +28753,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Check a TikTok One Spark Ads authorization',
     description: 'Whether a creator has approved Spark Ads authorization for their video, and if so the authorization CODE, the window it covers, and whether that code is already bound to an ad account. The code is what authorize_tiktok_ads_spark_post takes. It appears only once the creator accepts: nothing on this side can produce one; and TikTok also reports how many further requests are left. Read-only, free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       videoId: z.string().describe("the creator's video the authorization was requested for"),
     },
     outputSchema: { ttoAccountId: z.string().optional(), videoId: z.string().optional(), authStatus: z.string().nullable().optional(), authCode: z.string().nullable().optional(), validFrom: z.string().nullable().optional(), validUntil: z.string().nullable().optional(), note: z.string().optional() },
@@ -28631,7 +28766,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List, create or delete TikTok webpage anchors',
     description: 'Webpage anchors: the link that appears above a creator’s video description and in its comment section, sending viewers to a product or service page. action "list", "create" or "delete". AN ANCHOR CREATED HERE CAN NEVER BE DELETED: TikTok removes only DRAFT anchors, an anchor created through the API is born IN_REVIEW, and no API path produces a draft; so treat creating one as permanent, exactly like a TikTok pixel. An anchor is visible ONLY to viewers in its own country, and TikTok measures its performance only when the creator’s country matches too; the video still reaches everyone, the anchor does not. The landing page must be a product or service DETAIL page or TikTok rejects it during review. The thumbnail is passed as a public URL: TikTok also accepts a file upload, and that transport is deliberately not built because the URL form is documented as equivalent. Free.',
     inputSchema: {
-      ttoAccountId: z.string().optional().describe('TikTok One account id from list_tiktok_tto_accounts; omit when only one account is reachable'),
+      ttoAccountId: z.string().optional().describe('from list_tiktok_tto_accounts; omit if only one'),
       action: z.enum(['list', 'create', 'delete']).optional().describe('default list'),
       anchorId: z.string().optional().describe('required for delete'),
       anchorIds: z.array(z.string()).optional().describe('filters a list, max 100'),
@@ -28656,7 +28791,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List the TikTok Shops on a TikTok ad account',
     description: 'The TikTok Shops granted to a TikTok ad account; what Shopping Ads and GMV Max campaigns sell from. Each row also names the BUSINESS CENTER that can reach the shop, and that is what list_tiktok_ads_store_products needs, because the product endpoint is keyed on a Business Center rather than on this ad account. An empty result is a real answer rather than an error: a shop has to be created in TikTok Shop Seller Center and granted to the ad account, and this reads that grant rather than creating one. Read-only, free.',
     inputSchema: {
-      advertiserId: z.string().optional().describe('TikTok ad account id from list_tiktok_ads_accounts; omit when only one account is shared with this profile'),
+      advertiserId: z.string().optional().describe('from list_tiktok_ads_accounts; omit if only one'),
       storeId: z.string().optional().describe('filter to one'),
       storeType: z.enum(['TIKTOK_SHOP']).optional().describe('TIKTOK_SHOP; the only store type'),
     },
@@ -28809,7 +28944,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Snapchat ad performance',
     description: 'Read Snapchat ad performance — impressions, spend, swipes and video quartiles — at ad account, campaign, ad squad or ad level. THREE THINGS TO KNOW BEFORE CALLING: granularity is required (TOTAL is the default); DAY and HOUR granularity REQUIRE startTime and endTime AND both must land exactly on the start of an hour, which Snapchat refuses otherwise and Hermoso refuses for free before spending the call (a DAY window is counted in the ad account’s own timezone: pass dates such as 2026-12-04, or midnights, and they are read as those days there); level campaign with NO id reads EVERY campaign in the ad account in one call; and SPEND COMES BACK IN MICRO-CURRENCY, so divide by 1,000,000 before quoting money to anyone. It changes nothing on the ad account; with async:true it starts a report file on Snapchat that is kept for seven days. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       level: z.enum(['adaccount', 'campaign', 'adsquad', 'ad']).optional().describe('default campaign'),
       id: z.string().optional().describe('the object to report on — defaults to the ad account itself for level:adaccount; omit at level:campaign for every campaign'),
       granularity: z.enum(['TOTAL', 'DAY', 'HOUR', 'LIFETIME']).optional().describe('default TOTAL. DAY and HOUR need startTime and endTime, both on the hour.'),
@@ -28859,7 +28994,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List Snapchat Public Profiles for an ad account',
     description: 'FIND THE PUBLIC PROFILE ID EVERY SNAPCHAT AD CREATIVE REQUIRES. Snapchat has required profile_properties on every creative since 2024-02-26, so without one upload_snapchat_ads_creative cannot build anything — this is where the id comes from. Snapchat publishes no clean list-profiles endpoint, so this reads the ad account SHARING POLICIES (the documented mechanism by which a profile reaches an ad account) and reports which resource-type token Snapchat accepted. IT CAN LEGITIMATELY FAIL: the Public Profile API is on a different host and documents its own OAuth scope which this connection does not hold, and a failure is reported as "could not tell" with the manual way out — NEVER as "you have no profiles", because an empty list there would look like a real answer. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       resourceType: z.string().optional().describe('override the shared_resource_types token if Snapchat documents a different one — by default several are tried and the one that works is reported'),
     },
     outputSchema: { adAccountId: z.string().optional(), profiles: z.array(z.any()).optional(), read: z.boolean().optional(), resourceType: z.string().optional(), tried: z.array(z.any()).optional(), note: z.string().optional() },
@@ -28875,7 +29010,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Upload a render to Snapchat as media + creative',
     description: 'PUT A FINISHED HERMOSO RENDER ONTO THE SNAPCHAT AD ACCOUNT so an ad can point at it — create_snapchat_ads_ad needs the creativeId it returns. Pass the public https url of a render; SNAPCHAT HAS NO UPLOAD-FROM-URL, so Hermoso fetches the bytes and posts them as multipart. This does TWO things in one call — it uploads the MEDIA and then builds the CREATIVE that wraps it — because a Snapchat ad points at a CREATIVE and never at a media id, and stopping after the upload leaves an asset nothing can use. A PUBLIC PROFILE IS MANDATORY: Snapchat has required profile_properties on every ad creative since 2024-02-26, so snapProfileId is REQUIRED and a call without one is refused BEFORE any bytes move (which is what stops an orphan media row being left on the ad account for a creative that could never be created). Get one from list_snapchat_ads_profiles, or read it in Snapchat Ads Manager. headline is required too. COPY LIMITS ARE SHORT AND ENFORCED: headline max 34 characters, brandName max 32, and over-long copy is REFUSED rather than truncated, because shipping words nobody wrote is worse than a refusal. To build a SECOND creative on media already uploaded, pass mediaId instead of url — nothing is downloaded or uploaded again. A file over 32MB is refused by name (Snapchat requires a chunked upload flow above that which Hermoso does not implement). Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       url: z.string().optional().describe('public https url of the render — a Hermoso render URL already is one; for any other file run it through upload_file first. Omit only when reusing mediaId.'),
       mediaId: z.string().optional().describe('build a creative on media ALREADY uploaded to this ad account instead of uploading again — the way to reuse one video across several creatives'),
       kind: z.enum(['video', 'image']).optional().describe('default video'),
@@ -28903,7 +29038,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add or remove the AI-content declaration on Snapchat media',
     description: "Add or remove Snapchat's AI-content self-declaration (ai_content_source USER_AI_GEN) on media already uploaded to the ad account. declared:true adds it, false removes it. The reply is what Snapchat stored, read back. A SNAP_AI_GENERATED mark from Snapchat's own AI tools can only be changed by Snapchat. upload_snapchat_ads_creative already declares a Hermoso render when it uploads it. Free.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       mediaId: z.string().describe('the media id upload_snapchat_ads_creative returned'),
       declared: z.boolean().describe('true adds the declaration, false removes it'),
     },
@@ -28933,7 +29068,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_snapchat_ads_pixels', {
     title: 'List Snap Pixels on a Snapchat ad account',
     description: 'The Snap Pixels on a Snapchat ad account \u2014 id, name and status. A conversion ad squad (optimizationGoal PIXEL_PAGE_VIEW, PIXEL_ADD_TO_CART, PIXEL_PURCHASE or PIXEL_SIGNUP) optimises toward a pixel, so call this first and pass the pixelId to create_snapchat_ads_ad_squad. A pixel is made in Snapchat Ads Manager (Events Manager) and installed on the site; Snapchat publishes no API that creates one. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared') },
+    inputSchema: { adAccountId: z.string().optional().describe('omit if only one is shared') },
     outputSchema: { adAccountId: z.string().optional(), pixels: z.array(z.any()).optional(), count: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -28945,7 +29080,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Snapchat ad squad (targeting, budget, bidding, schedule)',
     description: 'Create an ad squad under an existing Snapchat campaign — the tier that holds the budget, the bid, the targeting, the placements and the schedule. CREATED PAUSED with no override. TWO THINGS ARE MANDATORY AND NEITHER IS GUESSABLE: countries (at least one two-letter code — Snapchat refuses an ad squad with no geo, and search_snapchat_ads_targeting(kind:"country") resolves them), and a budget. Money: dailyBudget is a plain amount (50 = fifty) that Hermoso converts to Snapchat’s micro-currency; dailyBudgetMicro only if already converted, never both (refused, since converting twice asks for a million times the budget). Minimum daily budget 5. A bid is required unless bidStrategy is AUTO_BID, which lets Snapchat choose it.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       campaignId: z.string().describe('the campaign this ad squad belongs to'),
       name: z.string().optional().describe('max 375 characters; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       countries: z.array(z.string()).describe('REQUIRED — two-letter country codes, e.g. ["us"]. Snapchat refuses an ad squad with no geo targeting.'),
@@ -28988,7 +29123,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Snapchat ad (forced paused)',
     description: 'Create the Snapchat ad itself, inside an ad squad. CREATED PAUSED with no override. THE CREATIVE COMES FROM upload_snapchat_ads_creative: pass the creativeId it returns. AN AD POINTS AT A CREATIVE, NEVER AT A MEDIA ID — passing a mediaId is refused by name rather than failing at Snapchat with a field-path error. SNAPCHAT REVIEWS EVERY AD before it can show: the returned reviewStatus says whether that has happened, and an ad Snapchat has REJECTED cannot serve even once it is activated, so relay a rejection instead of reporting a successful build. The status is READ BACK from Snapchat’s own row — if the note carries a Warning: saying it was stored as anything other than PAUSED, relay that and pause it before anything above it is activated.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       adSquadId: z.string().describe('the ad squad this ad belongs to'),
       name: z.string().optional().describe('max 375 characters; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       creativeId: z.string().describe('from upload_snapchat_ads_creative — NOT a mediaId'),
@@ -29004,7 +29139,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Change a Snapchat ad squad budget',
     description: 'Change the budget on a Snapchat AD SQUAD. BUDGETS LIVE ON THE AD SQUAD, not on the campaign — a campaign-level ask is refused by name rather than silently patching nothing. Raising it needs confirm:true: without it nothing changes and you get the old and new amounts; follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show that sentence) before sending confirm:true. Lowering it runs at once. State a plain amount in dailyBudget and Hermoso converts to micro-currency; never pass both units. The new budget is READ BACK — report what Snapchat stored, in both micro and real money, not what you sent.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       level: z.enum(['adsquad']).optional().describe('adsquad — the only tier that holds a budget on Snapchat'),
       id: z.string().describe('the ad squad id'),
       dailyBudget: z.number().optional().describe('in the ad account’s own currency — minimum 5'),
@@ -29023,7 +29158,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Activate or pause Snapchat campaigns, ad squads and ads',
     description: 'THE ONE SWITCH THAT ARMS REAL MONEY ON SNAPCHAT. ACTIVE starts real spend on the next auction; PAUSED stops it. PAUSED runs at once. ACTIVE needs confirm:true: without it nothing changes and you get a sentence naming each object as read from Snapchat; follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show that sentence) before sending confirm:true. Confirming proves the caller meant to change SOMETHING; only reading the object back proves they aimed at the right one. EVERY TIER must be ACTIVE for a single impression to serve — a live ad under a paused ad squad shows nothing. THE ANSWER IS THE READ-BACK: report what Snapchat STORED per id, never the status you asked for. Snapchat has NO delete status — removal is a real DELETE verb, so use delete_snapchat_ads_object.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       level: z.enum(['campaign', 'adsquad', 'ad']).describe('which tier these ids belong to'),
       ids: z.array(z.string()).describe('the objects to change'),
       status: z.enum(['ACTIVE', 'PAUSED']).describe('ACTIVE arms real spend'),
@@ -29040,7 +29175,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete a Snapchat campaign, ad squad or ad',
     description: 'PERMANENTLY DELETE a Snapchat campaign, ad squad or ad. Snapchat deletes at every tier, so this is irreversible and there is no undelete. Needs confirm:true, and the unconfirmed call changes nothing and names the objects READ FROM SNAPCHAT plus what deleting a parent takes with it (a campaign takes its ad squads and ads). One with children or that is ACTIVE also needs confirmName and confirmChildren, and is deleted on its own call. TO STOP DELIVERY REVERSIBLY, use set_snapchat_ads_status with PAUSED instead — the refusal says so, because most people asking to "remove" an ad mean "stop it". The read-back is INVERTED for a delete: an id that still resolves afterwards is reported as NOT CONFIRMED, never as a success.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       level: z.enum(['campaign', 'adsquad', 'ad']).describe('which tier these ids belong to'),
       ids: z.array(z.string()).describe('the objects to delete'),
       confirm: z.boolean().optional().describe('REQUIRED true — without it nothing is deleted and you get the blast radius to show the user'),
@@ -29058,7 +29193,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete Snapchat creatives',
     description: 'PERMANENTLY DELETE Snapchat CREATIVES; Snapchat cannot restore one. mode "explicit" deletes the creative ids you name (up to 1,000 per call: more is refused, never cut short); mode "orphans" deletes every creative on the ad account that no ad and no composite creative uses. Snapchat refuses to delete a creative an ad still uses, so no ad is ever touched. WITHOUT confirm:true NOTHING IS DELETED: you get the creatives READ FROM SNAPCHAT, by name, to show the user. More than 5 creatives, and every orphans delete, also need confirmCount set to the number that answer printed. THE ANSWER IS THE READ-BACK: the ad account is re-listed and each id is reported gone, STILL PRESENT or could-not-tell, never assumed from the request. Past 50 ids, and for orphans, Snapchat runs a job: if it has not finished, call again with jobId to read the result, and cancel:true stops an orphans job. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       mode: z.enum(['explicit', 'orphans']).optional().describe('explicit (default when ids are given) or orphans (every creative no ad uses)'),
       ids: z.array(z.string()).optional().describe('creative ids to delete, mode explicit, at most 1,000'),
       confirm: z.boolean().optional().describe('REQUIRED true: without it nothing is deleted and you get the list to show the user'),
@@ -29076,7 +29211,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_snapchat_ads_lead_forms', {
     title: 'List Snapchat lead forms',
     description: 'The LEAD FORMS on a Snapchat ad account — id, name, title and questions — or one form with formId. A Snapchat lead ad opens one of these: build the LEAD_GENERATION creative with upload_snapchat_ads_creative(leadGenerationFormId), then create_snapchat_ads_ad. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'), formId: z.string().optional().describe('read one form') },
+    inputSchema: { adAccountId: z.string().optional().describe('omit if only one is shared'), formId: z.string().optional().describe('read one form') },
     outputSchema: { adAccountId: z.string().optional(), forms: z.array(z.any()).optional(), count: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -29087,7 +29222,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Snapchat lead form',
     description: "Create the in-app form a Snapchat lead ad opens. Snapchat's rules are refused BY NAME, never repaired: FIRST_NAME and LAST_NAME are required, plus at least one of EMAIL or PHONE_NUMBER; ADDRESS and POSTAL_CODE cannot both be on one form; title max 25 characters, description max 180, legal title 35 / description 80, at most 2 consent checkboxes, only one question may use preferred options, and an end page (endPage) is required. A form spends nothing; it is read back from Snapchat. Snapchat has NO endpoint that lists leads afterwards — to receive them, turn on delivery with manage_snapchat_ads_lead_webhook(action:'subscribe'). Free.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       name: z.string().describe('the form name in Ads Manager'),
       title: z.string().describe('max 25 characters, shown at the top of the form'),
       description: z.string().describe('max 180 characters, shown above the questions'),
@@ -29104,7 +29239,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Turn on real-time Snapchat lead delivery',
     description: "Have Snapchat PUSH every new lead from a lead form to Hermoso the moment it is submitted — the ONLY way Snapchat hands leads to an API (it has no endpoint that lists leads), so leads submitted before this was on are never delivered. action 'subscribe' (default) turns it on, read back from Snapchat; forwardTo (public https) also relays each lead to a CRM, Zapier or Make. 'list' shows the form's webhooks; 'test' makes Snapchat send its sample lead and waits for it to ARRIVE at Hermoso, which proves delivery end to end; 'delete' removes a webhook (confirm:true; one Hermoso did not make may feed the advertiser's own CRM, and the refusal says so). Snapchat allows ONE webhook per form and requires Organization Admin on the Snapchat organization. Every delivery is verified against Snapchat's HMAC signature before it is stored. Read leads with list_snapchat_ads_leads. Free.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       action: z.enum(['subscribe', 'list', 'test', 'delete']).optional().describe('default subscribe'),
       formId: z.string().optional().describe('the lead form (list_snapchat_ads_lead_forms)'),
       integrationId: z.string().optional().describe('for delete, or test of one integration'),
@@ -29128,7 +29263,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a Snapchat campaign, ad squad, ad or creative',
     description: "Edit a live or paused Snapchat object IN PLACE, only where Snapchat allows it. campaign / ad: name, startTime, endTime. adsquad: name, startTime, endTime, bid, bidStrategy, pixelId, brandSafety, audiences / excludeAudiences (targeting re-reviews its ads and briefly pauses a live squad). creative: name, headline (max 34), brandName (max 32), callToAction, landingPageUrl, utm / addUtm — the URL only on WEB_VIEW creatives; a creative edit re-submits every ad using it for review. Refused BY NAME because Snapchat does not allow them: an ad's creative, a squad's optimization goal or billing event, a creative's type. Status and budget are set_snapchat_ads_status and set_snapchat_ads_budget. A lower bid, an earlier end or a new name runs at once; anything else needs confirm:true, and without it you get each field's before -> after. The answer is the READ-BACK, per field.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       level: z.enum(['campaign', 'adsquad', 'ad', 'creative']).describe('object to edit: campaign, adsquad, ad or creative'),
       id: z.string().describe('the object id (a creative id comes from the ad row’s creative_id or upload_snapchat_ads_creative)'),
       name: z.string().optional().describe('new name for the object'),
@@ -29158,14 +29293,14 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('preview_snapchat_ads_creative', {
     title: 'Preview a Snapchat ad',
     description: 'See a Snapchat ad before it spends: a Snap-hosted preview page of the creative (no login, live for 90 days), its type and its review status. snapcode:true adds a Snapcode image to scan with the Snapchat app (its expiry is printed). Pass creativeId, or adId to preview the creative that ad uses. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'), creativeId: z.string().optional().describe('creative id to preview; or pass adId'), adId: z.string().optional().describe('ad id whose creative should be previewed'), snapcode: z.boolean().optional().describe('true adds a Snapcode image to scan with the Snapchat app') },
+    inputSchema: { adAccountId: z.string().optional().describe('omit if only one is shared'), creativeId: z.string().optional().describe('creative id to preview; or pass adId'), adId: z.string().optional().describe('ad id whose creative should be previewed'), snapcode: z.boolean().optional().describe('true adds a Snapcode image to scan with the Snapchat app') },
     outputSchema: { adAccountId: z.string().optional(), creativeId: z.string().optional(), name: z.string().optional(), type: z.string().nullable().optional(), reviewStatus: z.string().nullable().optional(), previewUrl: z.string().nullable().optional(), expiresAt: z.string().nullable().optional(), snapcode: z.any().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/snapchat-ads/preview', a); return ok(d.note, d); }));
   server.registerTool('list_snapchat_ads_audiences', {
     title: 'List Snapchat audiences',
     description: 'The custom AUDIENCES on a Snapchat ad account — customer lists, lookalikes, website-event (pixel) and engagement audiences — with approximate size, upload status and whether each can be targeted yet (READY, TOO_FEW_USERS, NOT_READY). Pass audienceId for one. Target them with create_snapchat_ads_ad_squad(audiences / excludeAudiences). Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'), audienceId: z.string().optional().describe('one audience id to read; omit to list all') },
+    inputSchema: { adAccountId: z.string().optional().describe('omit if only one is shared'), audienceId: z.string().optional().describe('one audience id to read; omit to list all') },
     outputSchema: { adAccountId: z.string().optional(), audiences: z.array(z.any()).optional(), count: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -29176,7 +29311,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a Snapchat audience',
     description: "Create a Snapchat custom audience. sourceType FIRST_PARTY: a customer list, EMPTY until update_snapchat_ads_audience_users adds people (retention defaults to lifetime). LOOKALIKE: people like a customer-list seed — seedSegmentId + countries, lookalikeType BALANCE (default) / SIMILARITY / REACH, retention max 180. PIXEL: people who fired Snap Pixel events — pixelId + events (e.g. PURCHASE, ADD_CART) + retentionInDays up to 395. ENGAGEMENT is read-only on Snapchat and refused. An audience spends nothing; it is read back from Snapchat. Free.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       sourceType: z.enum(['FIRST_PARTY', 'LOOKALIKE', 'PIXEL']).optional().describe('default FIRST_PARTY'),
       name: z.string().describe('audience name in Snapchat Ads Manager'),
       description: z.string().optional().describe('audience description; optional'),
@@ -29194,7 +29329,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Add or remove people in a Snapchat customer list',
     description: "Add people to, or remove them from, a Snapchat FIRST_PARTY customer-list audience. Pass plain emails, phone numbers WITH their country code (+1 555 …), or mobile advertising ids — Hermoso normalises them the way Snapchat specifies and SHA-256 hashes them before anything leaves (a 64-hex value is taken as already hashed). ONE schema per call (Snapchat's rule). Values that are not valid are refused and counted, never sent. action 'remove' and 'remove_all' (empties the list) need confirm:true. Matching is Snapchat's: the reply reports what it accepted and the audience's size and targetable status read back. Free.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       audienceId: z.string().describe('FIRST_PARTY customer-list audience id from list_snapchat_ads_audiences'),
       action: z.enum(['add', 'remove', 'remove_all']).optional().describe('default add'),
       schema: z.enum(['EMAIL', 'PHONE', 'MOBILE_AD_ID']).optional().describe('default EMAIL'),
@@ -29207,7 +29342,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('delete_snapchat_ads_audience', {
     title: 'Delete a Snapchat audience',
     description: "Permanently delete a Snapchat audience — Snapchat: deleted audiences \"cannot be retrieved\". confirm:true required; without it nothing is deleted and you get the audience's name, type and size to show the user. Ad squads targeting it lose that targeting. Read back. Free.",
-    inputSchema: { adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'), audienceId: z.string().describe('audience id to delete, from list_snapchat_ads_audiences'), confirm: z.boolean().optional().describe('REQUIRED true') },
+    inputSchema: { adAccountId: z.string().optional().describe('omit if only one is shared'), audienceId: z.string().describe('audience id to delete, from list_snapchat_ads_audiences'), confirm: z.boolean().optional().describe('REQUIRED true') },
     outputSchema: { adAccountId: z.string().optional(), audienceId: z.string().optional(), name: z.string().optional(), verified: z.boolean().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiPost('/api/snapchat-ads/audience-delete', a); return ok(d.note, d); }));
@@ -29215,7 +29350,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Send conversions to Snapchat (Conversions API)',
     description: "Report conversions to Snapchat server-side (Conversions API v3) so it can attribute them to ads and optimise delivery toward them — purchases, sign-ups, leads, page views and the rest. pixelId for website and offline events (list_snapchat_ads_pixels), or snapAppId for app events. Pass plain emails and phone numbers: Hermoso normalises and SHA-256 hashes them before they leave. Snapchat's rules, refused for free: each event needs something to match on (email, phone, madid, ipAddress + userAgent, clickId from the ScCid URL parameter, or leadId); WEB events need eventSourceUrl; PURCHASE needs customData.currency and value; nothing older than 7 days; at most 2,000 events per call. validateOnly:true has Snapchat CHECK the events and records nothing — use it first. eventId deduplicates against the browser pixel. Free.",
     inputSchema: {
-      adAccountId: z.string().optional().describe('Snapchat ad account id shared with this profile; omit when only one is shared'),
+      adAccountId: z.string().optional().describe('omit if only one is shared'),
       pixelId: z.string().optional().describe('website / offline events'),
       snapAppId: z.string().optional().describe('app events (Snap App ID)'),
       validateOnly: z.boolean().optional().describe('Snapchat validates and records nothing'),
@@ -29416,7 +29551,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }, wrap(async (a) => { const d = await apiGet('/api/linkedin/member-followers', a); return ok(d.note, d); }));
   server.registerTool('linkedin_page_analytics', {
     title: 'Organic performance of a LinkedIn company Page',
-    description: 'ORGANIC performance for one of the brand’s LinkedIn COMPANY PAGES: total followers, followers gained (organic vs paid) across the window, Page views (all / unique / desktop / mobile), and the impressions, unique impressions, clicks, likes, comments, shares and engagement rate of the Page’s posts. This is what answers “is our LinkedIn actually working” and “did that post land”. It is NOT linkedin_ads_report — that covers PAID campaigns; LinkedIn excludes sponsored activity from these figures entirely. Pass postUrns (the urn:li:share:… / urn:li:ugcPost:… that post_to_linkedin_page returned) for PER-POST numbers; LinkedIn forbids a date range together with named posts, so that switches to lifetime-per-post. Only Pages the user ticked in Manage accounts (or call list_connector_accounts with provider linkedin, then set_connector_accounts) are readable — a Page the account merely administers is refused, by design. LinkedIn keeps 12 months, follower figures run about 2 days behind, and it OMITS posts with no recorded activity rather than returning zeros: report an absent post or an unavailable section as MISSING data, never as zero. Read-only, 0 credits. Needs LinkedIn connected with the organization scopes.',
+    description: 'ORGANIC performance for one of the brand’s LinkedIn COMPANY PAGES: total followers, followers gained (organic vs paid) across the window, Page views (all / unique / desktop / mobile), and the impressions, unique impressions, clicks, likes, comments, shares and engagement rate of the Page’s posts. This is what answers “is our LinkedIn actually working” and “did that post land”. It is NOT linkedin_ads_report — that covers PAID campaigns; LinkedIn excludes sponsored activity from these figures entirely. Pass postUrns (the urn:li:share:… / urn:li:ugcPost:… that post_to_linkedin_page returned) for PER-POST numbers; LinkedIn forbids a date range together with named posts, so that switches to lifetime-per-post. Only Pages the user ticked in Manage accounts (or call list_connector_accounts with provider linkedin, then set_connector_accounts) are readable — a Page the account merely administers is refused, by design. LinkedIn keeps 12 months, follower figures run about 2 days behind, and it OMITS posts with no recorded activity rather than returning zeros: report an absent post or an unavailable section as MISSING data, never as zero. Read-only, free. Needs LinkedIn connected with the organization scopes.',
     inputSchema: {
       organizationId: z.string().optional().describe('numeric Page id from list_linkedin_pages — omit only when exactly one Page is shared with this profile'),
       startDate: z.string().optional().describe('YYYY-MM-DD, default 28 days ago (LinkedIn keeps 12 months)'),
@@ -29467,7 +29602,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'LinkedIn ads performance report',
     description: 'LinkedIn ad performance — impressions, clicks, cost, website conversions, leads, social actions, and member follows and profile clicks (Thought Leader ads, boosted member posts) — pivoted by CAMPAIGN (default), CAMPAIGN_GROUP, CREATIVE, ACCOUNT, CONVERSION, PLACEMENT_NAME, IMPRESSION_DEVICE_TYPE, SERVING_LOCATION… or by AUDIENCE DEMOGRAPHICS: MEMBER_COMPANY_SIZE, MEMBER_INDUSTRY, MEMBER_SENIORITY, MEMBER_JOB_TITLE, MEMBER_JOB_FUNCTION, MEMBER_COUNTRY_V2, MEMBER_REGION_V2, MEMBER_COMPANY. LinkedIn allows exactly ONE pivot per report, so ask for them one at a time and join the answers yourself. On a demographic pivot LinkedIn returns only the top 100 values, DROPS any value under 3 events (so the rows will not sum to the campaign total) and lags 12–24 hours behind the performance numbers — the note says so, every time. Window via since/until (YYYY-MM-DD). ZERO rows genuinely means no delivery in that window; say exactly that and never present zeros as measured performance. A LinkedIn TEST ad account NEVER returns analytics, and the note says so when that is what you are looking at. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id from list_linkedin_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_linkedin_ads_campaigns'),
       campaignIds: z.array(z.string()).optional().describe('limit the report to these campaign ids; omit for all'),
       since: z.string().optional().describe('YYYY-MM-DD, default 30 days ago'),
       until: z.string().optional().describe('YYYY-MM-DD'),
@@ -29483,7 +29618,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('linkedin_audience_count', {
     title: 'How many LinkedIn members a targeting spec reaches',
-    description: 'HOW MANY LINKEDIN MEMBERS a targeting spec reaches, before any budget is committed — the cheapest sanity check there is on a B2B audience, and it needs no ad account. Pass locations plus optional include:{titles, industries, seniorities, staffCountRanges, jobFunctions, skills, \u2026}; search_linkedin_ads_targeting resolves any of those names to the URNs LinkedIn demands, free. THE CRITICAL THING TO SAY WHEN REPORTING: a returned total of 0 means the audience is UNDER 300 PEOPLE, not that it is empty — LinkedIn suppresses any count below 300 to protect member privacy, and 300 is also the minimum audience a campaign may run against, so a 0 means this targeting is too narrow to advertise to. The figure is a rounded approximation, so quote it as an estimate and never as a headcount. Read-only, 0 credits.',
+    description: 'HOW MANY LINKEDIN MEMBERS a targeting spec reaches, before any budget is committed — the cheapest sanity check there is on a B2B audience, and it needs no ad account. Pass locations plus optional include:{titles, industries, seniorities, staffCountRanges, jobFunctions, skills, \u2026}; search_linkedin_ads_targeting resolves any of those names to the URNs LinkedIn demands, free. THE CRITICAL THING TO SAY WHEN REPORTING: a returned total of 0 means the audience is UNDER 300 PEOPLE, not that it is empty — LinkedIn suppresses any count below 300 to protect member privacy, and 300 is also the minimum audience a campaign may run against, so a 0 means this targeting is too narrow to advertise to. The figure is a rounded approximation, so quote it as an estimate and never as a headcount. Read-only, free.',
     inputSchema: {
       locations: z.array(z.string()).optional().describe('geo URNs or bare geo ids, e.g. ["103644278"] for the United States'),
       include: z.record(z.any()).optional().describe('more facets ANDed onto locations, e.g. {titles:[\u2026], industries:[\u2026], seniorities:[\u2026], staffCountRanges:[\u2026]}'),
@@ -29497,7 +29632,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   }));
   server.registerTool('linkedin_bid_pricing', {
     title: 'LinkedIn suggested bid and budget range',
-    description: 'LinkedIn\u2019s OWN suggested bid and daily-budget range for a specific audience — the suggested bid with a low/mid/high range, the hard bid limits, and the minimum, default and maximum daily budget, all in the ad account\u2019s currency. Use it before proposing a number to a user instead of guessing what LinkedIn costs, and pair it with linkedin_audience_count to answer "can we afford this audience?" in one go. Below LinkedIn\u2019s minimum bid it says delivery "may be poor" for Sponsored Update campaigns and is impossible for every other format. These are ESTIMATES for this audience, not prices, and nothing is committed until a campaign is activated with set_linkedin_ads_status(confirm:true). Read-only, 0 credits.',
+    description: 'LinkedIn\u2019s OWN suggested bid and daily-budget range for a specific audience — the suggested bid with a low/mid/high range, the hard bid limits, and the minimum, default and maximum daily budget, all in the ad account\u2019s currency. Use it before proposing a number to a user instead of guessing what LinkedIn costs, and pair it with linkedin_audience_count to answer "can we afford this audience?" in one go. Below LinkedIn\u2019s minimum bid it says delivery "may be poor" for Sponsored Update campaigns and is impossible for every other format. These are ESTIMATES for this audience, not prices, and nothing is committed until a campaign is activated with set_linkedin_ads_status(confirm:true). Read-only, free.',
     inputSchema: {
       adAccountId: z.string().optional().describe('LinkedIn ad account id; its currency is the default for the estimate'),
       locations: z.array(z.string()).optional().describe('geo URNs or ids for the audience, from search_linkedin_ads_targeting'), include: z.record(z.any()).optional().describe('targeting facets ANDed in, e.g. {titles, industries}; same shape as create_linkedin_ads_campaign include'), targetingCriteria: z.record(z.any()).optional().describe('raw LinkedIn targeting object; overrides locations and include'),
@@ -29656,7 +29791,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a LinkedIn campaign group (draft)',
     description: 'Create a LinkedIn CAMPAIGN GROUP — the container LinkedIn has required every campaign to live inside since 2020. Created DRAFT, which is LinkedIn’s own structural safety net: it REFUSES to hold an ACTIVE campaign inside a DRAFT group, so while the group is a draft nothing beneath it can serve whatever its own status says. Creating it ACTIVE removes that protection and therefore requires confirm:true. LinkedIn REQUIRES a run schedule on a campaign group: it starts today unless you pass startDate, and if you set totalBudget you MUST also pass endDate — that pairing is LinkedIn’s own rule and it is refused here before anything is created. Read back from LinkedIn before you are told it exists.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id from list_linkedin_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_linkedin_ads_campaigns'),
       name: z.string().optional().describe('campaign group name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       totalBudget: z.number().optional().describe('optional group-level total budget, in the ad account’s currency'),
       currencyCode: z.string().optional().describe('must match the ad account’s currency or LinkedIn refuses it'),
@@ -29673,9 +29808,9 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a LinkedIn campaign (draft)',
     description: 'Create a LinkedIn campaign inside an existing campaign group. Created DRAFT — it spends NOTHING until activated with set_linkedin_ads_status(confirm:true) — and a campaign on its own carries no creative, so it cannot serve an impression. Budget amounts are in the ad account’s currency; tell the user that LinkedIn may spend UP TO 150% of a daily budget on a high-opportunity day before they pick a number. Two LinkedIn behaviours to repeat rather than hide: on manual, target-cost or cost-cap bidding a unitCost of 0 means the campaign never delivers, and LinkedIn DEFERS some validation on DRAFT objects, so a clean create can still fail at activation — never promise it will run. TARGETING IS MANDATORY on LinkedIn — a campaign with no audience is refused outright — so pass locations (and optionally include/exclude facets like titles, industries, seniorities or staffCountRanges), or a raw targetingCriteria. Resolve every targeting value with search_linkedin_ads_targeting first: they are opaque URNs and MUST NOT be invented. LinkedIn’s own enums for type, objectiveType and costType are passed straight through, and LinkedIn’s refusal is surfaced verbatim if one is wrong. Read back before you are told it exists.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id from list_linkedin_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_linkedin_ads_campaigns'),
       campaignGroupId: z.string().describe('the campaign group this campaign lives in — LinkedIn requires one'),
-      name: z.string().optional().describe('campaign name; omit to use the ad account naming pattern (get_ad_account_conventions)'),
+      name: z.string().optional().describe('default: the account’s naming pattern (get_ad_account_conventions)'),
       type: z.string().optional().describe('LinkedIn campaign type, e.g. SPONSORED_UPDATES'),
       objectiveType: z.string().optional().describe('LinkedIn objective, e.g. WEBSITE_VISIT'),
       costType: z.string().optional().describe('CPM / CPC / CPV'),
@@ -29731,7 +29866,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Set a LinkedIn campaign budget',
     description: 'Change a LinkedIn campaign’s daily and/or total budget. Raising a LIVE (ACTIVE) campaign spends more immediately — and LinkedIn can spend up to 150% of a daily budget on a high-opportunity day — so follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show the campaign name and the new amount) before sending confirm:true. The currency must match the ad account’s. Read back after the change.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id from list_linkedin_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_linkedin_ads_campaigns'),
       campaignId: z.string().describe('campaign id from list_linkedin_ads_campaigns'),
       dailyBudget: z.number().optional().describe('new daily budget in the ad account currency'),
       totalBudget: z.number().optional().describe('new total budget in the ad account currency'),
@@ -29745,7 +29880,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Activate or pause a LinkedIn campaign group / campaign / ad',
     description: 'Turn a LinkedIn campaign group, campaign or CREATIVE (the ad itself) on (ACTIVE) or off (PAUSED). Pass level:"campaign" + campaignId, level:"campaignGroup" + campaignGroupId, or level:"creative" + creativeId. All three tiers must be ACTIVE for an ad to serve — activating only the campaign leaves a DRAFT creative sitting there showing nothing. ACTIVATING (status:"ACTIVE") STARTS REAL AD SPEND. Follow the user’s preference: if they’ve told you to act on your own, go ahead; otherwise check in first (show the campaign name and its budget) before sending confirm:true. Pausing is always safe. The resulting status is READ BACK from LinkedIn along with its servingStatuses before you are told it took: LinkedIn defers validation on drafts, so activation is exactly where a hidden problem surfaces, and the note reports what LinkedIn actually says rather than what was requested.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id from list_linkedin_ads_campaigns'),
+      adAccountId: z.string().optional().describe('from list_linkedin_ads_campaigns'),
       level: z.enum(['campaign', 'campaignGroup', 'creative']).optional().describe('default campaign'),
       campaignId: z.string().optional().describe('campaign id when level is campaign'),
       campaignGroupId: z.string().optional().describe('campaign group id when level is campaignGroup'),
@@ -29763,7 +29898,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Find LinkedIn targeting URNs',
     description: 'Look up LinkedIn TARGETING entities by name and get their URNs — locations, job titles, industries, seniorities, company sizes, skills, job functions, interests, employers, degrees, fields of study, member behaviours. LinkedIn’s targeting values are opaque URNs (urn:li:geo:103644278 is the United States) with no guessable form, so ALWAYS resolve an audience here before passing it to create_linkedin_ads_campaign, and NEVER invent a URN — a made-up one either 400s or, worse, targets somebody else. If nothing matches, say so plainly. Read-only, free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       facet: z.string().optional().describe('facet name, default "locations" — e.g. locations, titles, industries, seniorities, staffCountRanges, skills, jobFunctions, interests, employers, degrees, fieldsOfStudy, memberBehaviors'),
       query: z.string().describe('the name to search for, e.g. "United States", "Software Engineer", "Marketing"'),
       language: z.string().optional().describe('default en'),
@@ -29776,7 +29911,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a LinkedIn ad (creative, draft)',
     description: 'Create the AD ITSELF on LinkedIn — a CREATIVE inside an existing campaign. A LinkedIn campaign holds no copy and no visual, so until this runs the campaign CANNOT show an impression no matter what its status says; say that rather than calling a campaign "live". Two ways in: pass postUrn to sponsor a post that already exists (LinkedIn’s "boost this post"), or pass text and/or imageUrl / videoUrl / documentUrl (a PDF/PPTX/DOCX document ad) to author a DIRECT SPONSORED CONTENT post — a real post by a company Page the user administers that is NEVER shown on the Page’s feed and exists only as an ad. Created DRAFT: it spends nothing until you activate it with set_linkedin_ads_status(level:"creative", status:"ACTIVE", confirm:true). Creating it ACTIVE under an already-live campaign starts REAL AD SPEND on the very next auction and therefore requires confirm:true. LEAD GEN ADS: under a LEAD_GENERATION campaign pass leadFormId (create_linkedin_lead_form makes one) — LinkedIn requires it there. The whole tree — group, campaign and every creative — is read back from LinkedIn before you are told anything exists.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       campaignId: z.string().describe('the campaign this ad belongs to'),
       name: z.string().optional().describe('the creative’s name in Campaign Manager; omit to use the ad account naming pattern (get_ad_account_conventions)'),
       postUrn: z.string().optional().describe('sponsor an EXISTING post — urn:li:share:… / urn:li:ugcPost:… (what post_to_linkedin_page returned)'),
@@ -29844,7 +29979,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Edit a LinkedIn ad (copy, landing page, button, lead form)',
     description: 'Edit a LinkedIn ad (creative) in place: its copy (text), landing page, button (callToAction), its name, or — while it is still DRAFT — the lead gen form it opens (leadFormId) and that button\u2019s label (leadButton). Copy, landing page and button live on the ad\u2019s sponsored post and are edited there. An ACTIVE ad needs confirm:true because real people see the change on the next impression, and LinkedIn may review it again. Status is NOT changed here — use set_linkedin_ads_status. Everything is read back from LinkedIn. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       creativeId: z.string().describe('from list_linkedin_ads_campaigns(campaignId) or create_linkedin_ads_creative'),
       text: z.string().optional().describe('new ad copy'),
       landingPage: z.string().optional().describe('new click destination, full https URL'),
@@ -29860,7 +29995,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('preview_linkedin_ad', {
     title: 'Preview a LinkedIn ad + its review status',
     description: 'See a LinkedIn ad exactly as LinkedIn renders it: desktop and mobile feed preview links straight from LinkedIn (they expire after ~3 hours — ask again for fresh ones), plus the ad\u2019s REVIEW status and, if LinkedIn rejected it, its rejection reasons and serving holds. Works for single-image, carousel, video, job and event ads; LinkedIn\u2019s Ad Preview API renders none for text-only or document ads, and the reply says so. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'), creativeId: z.string().describe('ad creative id, from list_linkedin_ads_campaigns or create_linkedin_ads_creative') },
+    inputSchema: { adAccountId: z.string().optional().describe('only when several are shared'), creativeId: z.string().describe('ad creative id, from list_linkedin_ads_campaigns or create_linkedin_ads_creative') },
     outputSchema: { ok: z.boolean().optional(), previews: z.array(z.any()).optional(), reviewStatus: z.string().nullable().optional(), rejectionReasons: z.array(z.string()).optional(), servingHoldReasons: z.array(z.string()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/linkedin/ads-preview', a); return ok(d.note, d); }));
@@ -29868,7 +30003,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'LinkedIn ads dynamic UTM tracking',
     description: 'Dynamic UTM tracking for LinkedIn ads: parameters LinkedIn appends to every ad\u2019s landing page on a campaign (or, level:"account", across the whole ad account), filled in per click. standard:true sets utm_source=linkedin, utm_medium=paid_social, utm_campaign={campaign name}, utm_content={creative id}. Or pass dynamic {key: ACCOUNT_ID | ACCOUNT_NAME | CAMPAIGN_GROUP_ID | CAMPAIGN_GROUP_NAME | CAMPAIGN_ID | CAMPAIGN_NAME | CREATIVE_ID | CREATIVE_NAME} and/or custom {key: fixed value}. A new set REPLACES the previous one; clear:true removes it; call with no parameters to read what is set. Ads do not go back through review. Read back from LinkedIn. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       level: z.enum(['campaign', 'account']).optional().describe('default campaign when campaignId is given'),
       campaignId: z.string().optional().describe('campaign to set tracking on; omit for account-level tracking with level account'),
       standard: z.boolean().optional().describe('true sets the standard UTM set: source linkedin, medium paid_social, campaign and content filled per click'),
@@ -29883,7 +30018,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Delete a LinkedIn campaign group / campaign / ad',
     description: 'Delete a LinkedIn campaign group, campaign or creative (level:"creative" + creativeId). LinkedIn HARD-deletes only DRAFT objects; anything that has ever run is moved to PENDING_DELETION instead — it stops serving and its reporting history is retained. The returned note says which of the two actually happened, and you must repeat that rather than claiming a clean delete. Irreversible either way, so it requires confirm:true.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       level: z.enum(['campaign', 'campaignGroup', 'creative']).optional().describe('default campaign'),
       campaignId: z.string().optional().describe('campaign id to delete when level is campaign'),
       campaignGroupId: z.string().optional().describe('campaign group id to delete when level is campaignGroup'),
@@ -29897,7 +30032,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Create a LinkedIn conversion rule',
     description: 'Create a LinkedIn CONVERSION RULE — the object LinkedIn attributes conversions to, and the prerequisite for send_linkedin_conversions. `type` is the behaviour being tracked (LEAD, PURCHASE, SIGN_UP, QUALIFIED_LEAD, KEY_PAGE_VIEW…). THE RULE IS BORN ASSOCIATED WITH NOTHING: until you attach campaigns with associate_linkedin_conversion_campaigns it attributes nothing, which also makes it the safe place to send test events — LinkedIn has no test mode on the wire. Pass associateAllCampaigns:true to attach it to up to 200 ACTIVE campaigns instead; that spends nothing but it changes what those live campaigns optimise toward and what their reports count, so ask the user first. Attribution windows are 1, 7, 30 or 90 days (365 only for SUBMIT_APPLICATION, PURCHASE, ADD_TO_CART, QUALIFIED_LEAD and LEAD). Creating a rule cannot spend money — it is a definition. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       name: z.string().describe('shown in Campaign Manager and in every report'),
       type: z.string().describe('the conversion behaviour, e.g. LEAD, PURCHASE, SIGN_UP, QUALIFIED_LEAD, KEY_PAGE_VIEW'),
       postClickAttributionWindowSize: z.number().optional().describe('1, 7, 30 or 90 days (365 for the five long-window types). LinkedIn default 30.'),
@@ -29914,7 +30049,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
   server.registerTool('list_linkedin_conversion_rules', {
     title: 'List LinkedIn conversion rules',
     description: 'List the conversion rules on a LinkedIn ad account, including ones SHARED from other accounts in the same Business Manager. Use it to find the conversionId send_linkedin_conversions needs, and to check whether a rule can actually receive API events — only a rule whose conversionMethod is CONVERSIONS_API and which is enabled can, and a rule built for the Insight Tag cannot. Zero rules genuinely means none exist; say that rather than implying a failure. Read-only, free.',
-    inputSchema: { adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared') },
+    inputSchema: { adAccountId: z.string().optional().describe('only when several are shared') },
     outputSchema: { ok: z.boolean().optional(), adAccountId: z.string().optional(), count: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, wrap(async (a) => { const d = await apiGet('/api/linkedin/ads-conversion-rules', a); return ok(d.note, d); }));
@@ -29922,7 +30057,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Update or disable a LinkedIn conversion rule',
     description: 'Rename a LinkedIn conversion rule, change its attribution windows or attribution model, or ENABLE/DISABLE it. Disabling is how a conversion rule is retired — LinkedIn publishes no delete for one, and while it is disabled every streamed event for it is refused. The rule’s `type` is immutable. The note quotes what LinkedIn returned on the read-back, not what was sent — repeat that. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       conversionId: z.string().describe('the rule id, e.g. "104012"'),
       name: z.string().optional().describe('rule name shown in Campaign Manager and reports'),
       enabled: z.boolean().optional().describe('false RETIRES it — streamed events are then refused'),
@@ -29937,7 +30072,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Attach campaigns to a LinkedIn conversion rule',
     description: 'Associate LinkedIn campaigns with a conversion rule — or detach them with remove:true. THIS IS WHAT MAKES A CONVERSION COUNT: LinkedIn only attributes a conversion to campaigns associated with its rule, so an unassociated rule reports zero however many events you stream to it. Associate every campaign the conversion could plausibly have come from. It spends nothing, but on a LIVE campaign it changes what the campaign optimises toward and what its report counts. The result is the PER-CAMPAIGN status LinkedIn returned, not a blanket success — repeat any that failed. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       conversionId: z.string().describe('the conversion rule id, or its urn:lla:llaPartnerConversion:… URN'),
       campaignIds: z.array(z.string()).describe('LinkedIn campaign ids (list_linkedin_ads_campaigns has them)'),
       remove: z.boolean().optional().describe('detach instead of attach'),
@@ -29949,7 +30084,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'Send conversions to LinkedIn (Conversions API)',
     description: 'Stream conversion events to LinkedIn (Conversions API): CRM deals, offline sales, phone orders, qualified leads. Needs a rule from create_linkedin_conversion_rule, and that rule needs campaigns associated or nothing is attributed. PASS THE PERSON’S PLAIN EMAIL ADDRESS as `email` — Hermoso normalizes and SHA-256 hashes it; the plaintext is never stored or logged. NEVER COMPUTE THE HASH YOURSELF: an invented digest is a well-formed 64-character string that matches nobody, and LinkedIn still answers 201, so it fails silently (`emailSha256` exists only for a source system that already holds real digests). SEND EVERY IDENTIFIER YOU HAVE — email, liFatId (the li_fat_id click id LinkedIn appends to ad click URLs), ipAddress, firstName WITH lastName, an externalId, a lead URN: the match rate decides whether a conversion counts. Events must have happened in the past 90 DAYS. ACCEPTED IS NOT MATCHED: success means LinkedIn took the events, not that any matched a member, and no API reports the match rate — check attribution in linkedin_ads_report over the following days and never present acceptance as conversions. Up to 5000 events per call. Free.',
     inputSchema: {
-      adAccountId: z.string().optional().describe('LinkedIn ad account id shared with this profile; needed only when several are shared'),
+      adAccountId: z.string().optional().describe('only when several are shared'),
       conversionId: z.string().optional().describe('default conversion rule id for every event that does not name its own'),
       events: z.array(z.record(z.any())).describe('the conversion events — each takes conversionId, conversionHappenedAt (epoch ms or ISO, within 90 days), and at least one identifier: email (PLAIN — hashed here, never hash it yourself), emailSha256, phone (with country code, hashed here), liFatId, ipAddress (IPv4, hashed here), googleAid, acxiomId, firstName WITH lastName, companyName, title, countryCode, lead (urn:li:leadGenFormResponse:…), externalIds (max 1), plus optional amount + currencyCode and an eventId for Insight-Tag deduplication'),
     },
@@ -30014,7 +30149,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List LinkedIn lead gen forms',
     description: 'The LEAD GEN FORMS a LinkedIn company Page or ad account owns — id, name, state, version and the fields each one asks for (firstName, email, company …). Make a new one with create_linkedin_lead_form; edit or archive one with update_linkedin_lead_form. If it answers that the connection must be reconnected, say exactly that: the lead-sync permission is granted at authorise time. Read-only, free.',
     inputSchema: {
-      pageId: z.string().optional().describe('the company Page that owns the form — from list_linkedin_pages; omit when one Page is shared'),
+      pageId: z.string().optional().describe('company Page that owns the form (list_linkedin_pages); omit if one is shared'),
       adAccountId: z.string().optional().describe('read forms owned by an AD ACCOUNT instead of a Page'),
     },
     outputSchema: { ok: z.boolean().optional(), count: z.number().optional(), forms: z.array(z.any()).optional(), note: z.string().optional() },
@@ -30025,7 +30160,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List LinkedIn leads (form responses)',
     description: 'The LEADS a LinkedIn lead gen form collected — every response with its answers keyed by field (firstName, lastName, email, company, …), the campaign and creative that produced it, the consents ticked, and whether it was a test lead. Newest first. Filter by formId, a since/until window (ISO date or epoch ms — LinkedIn takes epoch), or testLeadsOnly. THIS IS PERSONAL DATA: show it to the user, hand it to the CRM they name, never repeat it into a post or an unrelated tool. Pass start for the next page. Read-only, free.',
     inputSchema: {
-      pageId: z.string().optional().describe('the company Page that owns the form — from list_linkedin_pages; omit when one Page is shared'),
+      pageId: z.string().optional().describe('company Page that owns the form (list_linkedin_pages); omit if one is shared'),
       adAccountId: z.string().optional().describe('read forms owned by an AD ACCOUNT instead of a Page'),
       formId: z.string().optional().describe('only this form (from list_linkedin_lead_forms)'),
       formVersion: z.number().optional().describe('default 1'),
@@ -30045,7 +30180,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'One LinkedIn lead by id (from list_linkedin_leads), with every answer named by field. Personal data — show, never republish. Read-only, free.',
     inputSchema: {
       leadId: z.string().describe('lead id from list_linkedin_leads'),
-      pageId: z.string().optional().describe('the company Page that owns the form — from list_linkedin_pages; omit when one Page is shared'),
+      pageId: z.string().optional().describe('company Page that owns the form (list_linkedin_pages); omit if one is shared'),
       adAccountId: z.string().optional().describe('read forms owned by an AD ACCOUNT instead of a Page'),
     },
     outputSchema: { ok: z.boolean().optional(), lead: z.any().optional(), note: z.string().optional() },
@@ -30057,7 +30192,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Have LinkedIn push every new lead to Hermoso the moment it is submitted, and optionally relay each event on to the user’s own CRM. THE WEBHOOK LINKEDIN VALIDATES IS ALWAYS HERMOSO’S OWN: LinkedIn challenges it with our app secret (and re-challenges every ~2 hours), which no CRM, Zapier or Make endpoint can answer — so never promise a customer URL as the LinkedIn webhook. Pass forwardTo (public HTTPS) to have Hermoso relay each lead event there; leave it off to keep events in Hermoso only (list_linkedin_lead_events). The reply is read back from LinkedIn, not from the 201. Leads stay readable with list_linkedin_leads either way. Free.',
     inputSchema: {
       forwardTo: z.string().optional().describe('optional public HTTPS URL Hermoso relays each lead event to (a CRM, Zapier, Make)'),
-      pageId: z.string().optional().describe('the company Page that owns the form — from list_linkedin_pages; omit when one Page is shared'),
+      pageId: z.string().optional().describe('company Page that owns the form (list_linkedin_pages); omit if one is shared'),
       adAccountId: z.string().optional().describe('read forms owned by an AD ACCOUNT instead of a Page'),
       leadType: z.enum(['SPONSORED', 'COMPANY', 'EVENT', 'ORGANIZATION_PRODUCT']).optional().describe('defaults by owner: SPONSORED for an ad account, COMPANY for a Page'),
     },
@@ -30077,7 +30212,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     title: 'List LinkedIn lead webhooks',
     description: 'The lead notification webhooks registered on a LinkedIn Page or ad account, with the id delete_linkedin_lead_subscription takes. Read-only, free.',
     inputSchema: {
-      pageId: z.string().optional().describe('the company Page that owns the form — from list_linkedin_pages; omit when one Page is shared'),
+      pageId: z.string().optional().describe('company Page that owns the form (list_linkedin_pages); omit if one is shared'),
       adAccountId: z.string().optional().describe('read forms owned by an AD ACCOUNT instead of a Page'),
       leadType: z.string().optional().describe('SPONSORED for an ad account; COMPANY, EVENT or ORGANIZATION_PRODUCT for a Page; defaults by owner'),
     },
@@ -30090,7 +30225,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     description: 'Remove a lead notification webhook (subscriptionId from list_linkedin_lead_subscriptions). Leads themselves are unaffected and stay readable; only the real-time delivery stops. Read back from LinkedIn. Free.',
     inputSchema: {
       subscriptionId: z.string().describe('webhook id from list_linkedin_lead_subscriptions'),
-      pageId: z.string().optional().describe('the company Page that owns the form — from list_linkedin_pages; omit when one Page is shared'),
+      pageId: z.string().optional().describe('company Page that owns the form (list_linkedin_pages); omit if one is shared'),
       adAccountId: z.string().optional().describe('read forms owned by an AD ACCOUNT instead of a Page'),
     },
     outputSchema: { ok: z.boolean().optional(), verified: z.boolean().optional(), note: z.string().optional() },
@@ -34244,7 +34379,7 @@ function memoryNoteVerdict(text) {
   server.group('core');
   server.registerTool('list_errors', {
     title: 'List errors users hit',
-    description: 'The errors recorded against this workspace, GROUPED by fingerprint — the same failure at the same call site is one row with a hit count and first/last seen, sorted defects-first. Each row says whose side it is: `ours` (a defect on Hermoso\'s side), `user` (a deliberate refusal, e.g. not connected or out of credits), or `unknown` (a platform error that could not be attributed — never guessed). Free text, tokens, emails and creative are redacted before anything is stored, so an input echo shows shapes and lengths, not content. Filter by surface (http/mcp/agent/job/client) or kind. Read-only, 0 credits. Scoped to this workspace.',
+    description: 'The errors recorded against this workspace, GROUPED by fingerprint — the same failure at the same call site is one row with a hit count and first/last seen, sorted defects-first. Each row says whose side it is: `ours` (a defect on Hermoso\'s side), `user` (a deliberate refusal, e.g. not connected or out of credits), or `unknown` (a platform error that could not be attributed — never guessed). Free text, tokens, emails and creative are redacted before anything is stored, so an input echo shows shapes and lengths, not content. Filter by surface (http/mcp/agent/job/client) or kind. Read-only, free. Scoped to this workspace.',
     inputSchema: {
       kind: z.enum(['ours', 'user', 'unknown']).optional().describe("'ours' = a defect; 'user' = a refusal we authored; 'unknown' = we could not tell"),
       surface: z.enum(['http', 'mcp', 'agent', 'job', 'client']).optional().describe('where it happened: http (an API route), mcp (an agent tool), agent (the in-app Studio agent), job (an async render/publish), client (a browser crash)'),
@@ -34268,7 +34403,7 @@ function memoryNoteVerdict(text) {
   }));
   server.registerTool('error_detail', {
     title: 'Error detail',
-    description: 'One error group in full by fingerprint (from list_errors): every field, plus the most recent redacted occurrences — status, connector, job id, workspace, and a shape-only echo of the inputs. This is what makes a bug reproducible. Read-only, 0 credits.',
+    description: 'One error group in full by fingerprint (from list_errors): every field, plus the most recent redacted occurrences — status, connector, job id, workspace, and a shape-only echo of the inputs. This is what makes a bug reproducible. Read-only, free.',
     inputSchema: { fingerprint: z.string().describe('the `fp` value from list_errors') },
     outputSchema: { ...NO_ARG_OUT, fp: z.string().optional(), kind: z.string().optional(), count: z.number().optional(), samples: z.array(z.any()).optional().describe('most recent occurrences, redacted') },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -35517,6 +35652,7 @@ function memoryNoteVerdict(text) {
       images: z.array(z.object({ ref: z.string(), id: z.string().optional(), url: z.string(), title: z.string().optional(), width: z.number().nullable().optional(), height: z.number().nullable().optional(), bytes: z.number().optional() })).optional(),
       missed: z.array(z.object({ ref: z.string(), why: z.string() })).optional(),
       over: z.array(z.string()).optional(),
+      ...NO_ARG_OUT,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, wrap(async ({ assetIds, maxPx }) => {
@@ -35637,6 +35773,11 @@ function memoryNoteVerdict(text) {
     const words = typeof wv !== 'string' ? wv : /^(true|yes|y|on|1)$/.test(wv) ? true : /^(only|words only|only words)$/.test(wv) ? 'only' : /^(false|no|n|off|0|)$/.test(wv) ? false : null;
     if (words === null) return { content: [{ type: 'text', text: `words takes true (the word timings beside the analysis) or "only" (just the word timings); "${String(wordsIn).slice(0, 40)}" is neither. Nothing was run and nothing was charged.` }], isError: true };
     const wantWords = words === true || words === 'only' || anchors != null;
+    if (isYouTubeUrl(url) && words !== 'only') {
+      const d = await apiPost('/api/video/analyze', { url });
+      const noWords = wantWords ? '\n\nWord-by-word timings and anchors need the video file, so they were not read: the timestamps above are the captions\u2019 own. Upload the file for those.' : '';
+      return ok(`${d.summary}${noWords}`, { ...(d.durationSeconds ? { durationSeconds: d.durationSeconds } : {}), frameTimes: [], transcript: d.transcript });
+    }
     const wr = wantWords ? apiPost('/api/video/words', { url, ...(anchors ? { anchors } : {}) }).then(r => ({ r }), e => ({ e })) : null;
     const wordsText = (w) => {
       if (!w) return '';
@@ -35817,7 +35958,7 @@ function memoryNoteVerdict(text) {
       wordsPerCue: z.number().int().optional().describe('captions: 1-8 words a cue (default 4)'),
       languages: z.array(z.string()).max(4).optional().describe("dub into these languages (paid), e.g. ['Spanish','de']; the original is kept too"),
       name: z.string().optional().describe('the asset name the files are named after'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT, files: z.array(z.any()).optional().describe('[{name, url, placement, aspectRatio, width, height, language, strategy, captions}]'), manifest: z.any().optional(), notes: z.array(z.string()).optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -35838,7 +35979,7 @@ function memoryNoteVerdict(text) {
       variants: z.array(z.union([z.string(), z.object({ name: z.string().optional(), headline: z.string().optional(), language: z.string().optional(), swap: z.array(z.object({ from: z.string(), to: z.string() })).optional(), edit: z.string().optional() })])).max(6).optional().describe('the versions besides the original; a bare string is an edit in words'),
       name: z.string().optional().describe('the asset name the files are named after'),
       fixLabel: z.boolean().optional().describe("false = no product-label check (default on when the ad shows the brand's saved product)"),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT, files: z.array(z.any()).optional().describe('[{name, url, variant, format, aspectRatio, lostLines}]'), manifest: z.any().optional(), notes: z.array(z.string()).optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -35860,7 +36001,7 @@ function memoryNoteVerdict(text) {
       prompt: z.string().optional().describe('optional: what to separate, in words'),
       size: z.enum(['1K', '1.5K', '2K']).optional().describe("output size tier (default '1.5K'; '2K' costs more per picture)"),
       text: z.boolean().optional().describe('false = skip reading the words out (default on)'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT, base: z.any().optional(), layers: z.array(z.any()).optional().describe('[{url, z, name, description, box:[l,t,r,b], text}]'), text: z.array(z.any()).optional().describe('the words read out of each text layer, top to bottom') },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -35884,7 +36025,7 @@ function memoryNoteVerdict(text) {
       cols: z.number().int().min(1).max(9).optional().describe('columns, instead of layout + count'),
       rows: z.number().int().min(1).max(9).optional().describe('rows, instead of layout + count'),
       aspect: z.string().optional().describe("each tile's shape as W:H (e.g. '1:1', '4:5'), or 'auto' (default)"),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { images: z.array(z.string()).optional(), tiles: z.array(z.any()).optional().describe('[{index, row, col, url, width, height}]'), cols: z.number().optional(), rows: z.number().optional(), creditsUsed: z.number().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -35903,7 +36044,7 @@ function memoryNoteVerdict(text) {
       move: z.string().optional().describe("one of the named moves (e.g. 'push-in', 'product-spin'), or omit and use describe"),
       describe: z.string().optional().describe('a move in your own words, or something to add to a named move'),
       aspectRatio: z.string().optional().describe("'3:4' (default), '1:1', '16:9' or '9:16' (or square / landscape / reel / story)"),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT, startFrame: z.string().optional(), move: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -35931,7 +36072,7 @@ function memoryNoteVerdict(text) {
       voice: z.string().optional().describe('a voice name, only when asked (default: their own voice)'),
       baseAudio: z.enum(['under', 'off']).optional().describe("the video's own sound: 'under' the presenter (default) or 'off'"),
       captions: z.boolean().optional().describe('subtitles of what they say; only when asked'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36374,7 +36515,7 @@ function memoryNoteVerdict(text) {
       person: z.string().optional().describe('withmodel only: a photo of the person who holds the product'),
       aspectRatio: z.enum(['1:1', '4:5', '9:16', '16:9', '3:4', '2:3']).optional().describe('default 1:1 (4:5 for withmodel)'),
       shots: z.number().optional().describe('1-4 photos, each a different angle (default 1)'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT, images: z.array(z.string()).optional(), jobs: z.array(z.any()).optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36398,7 +36539,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('face_swap_video', {
     title: 'Swap only the face in a video',
     description: "VIDEO FACE SWAP, face only: every frame gets the new face; hair, body, clothes, expressions, background and sound stay (recast_motion swaps the whole person). Up to 30 s with one face clearly in view (longer clips are cut to 30 s). A frame with no face keeps its own picture and is not charged. Priced per frame; dryRun returns this clip's price. " + LIKENESS_TERMS,
-    inputSchema: { video: z.string().describe(VID_IN), image: z.string().describe('a clear photo of the new face, one person looking at the camera'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { video: z.string().describe(VID_IN), image: z.string().describe('a clear photo of the new face, one person looking at the camera'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36417,7 +36558,7 @@ function memoryNoteVerdict(text) {
       palette: z.enum(['neon', 'single', 'pastel', 'acid', 'mono', 'warm']).optional().describe("box colours, default 'neon'"),
       links: z.enum(['none', 'sequential', 'star', 'mst', 'full']).optional().describe("lines between the objects with their distance: sequential (in order), star (from the first), mst (shortest path), full; default 'none'"),
       trail: z.boolean().optional().describe('false = no motion trail'), hud: z.boolean().optional().describe('false = no corner readout'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36436,7 +36577,7 @@ function memoryNoteVerdict(text) {
       what: z.enum(['faces', 'plates', 'both']).optional().describe("default 'faces'; both costs about twice as much"),
       missed: z.array(z.object({ at: z.union([z.number(), z.string()]).optional().describe('when it shows: seconds or 0:09 (video)'), where: z.string().optional().describe("in words: 'on the left, near the top'"), x: z.number().optional().describe('its middle, 0 (left edge) to 1 (right). Much surer than words, which only name a side: with several people there, read x and y off the frame (video_frames shows it)'), y: z.number().optional().describe('0 (top) to 1 (bottom)'), what: z.enum(['faces', 'plates']).optional() })).max(6).optional().describe("faces or plates still showing in a result of this tool. Pass that result as video or image, never the original"),
       style: z.enum(['blur', 'block']).optional().describe('blur = large soft blocks (default for faces); block = solid dark (default for plates)'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36459,7 +36600,7 @@ function memoryNoteVerdict(text) {
       layer: z.enum(['pile', 'cut']).optional().describe("pile (default) keeps the edges of earlier photos around each new one; cut shows one at a time"),
       speed: z.enum(['slow', 'normal', 'fast']).optional(), rhythm: z.enum(['uniform', 'arc']).optional().describe('arc = slow, fast, slow'),
       background: z.enum(['dark', 'light', 'black', 'white']).optional(), grain: z.boolean().optional().describe('film grain'),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { video: z.string().optional(), seconds: z.number().optional(), faces: z.number().optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36472,7 +36613,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('photo_to_model', {
     title: 'Photo to 3D model',
     description: "PHOTO TO 3D: one photo of an object becomes a textured 3D model (.glb, PBR) plus a 5 s turntable video and a still of it. quality 'detailed' = finer geometry and textures at twice the price. Takes about two minutes. Paid; dryRun returns the price.",
-    inputSchema: { image: z.string().describe(IMG_IN + '; one object, at least 128 px a side'), quality: z.enum(['standard', 'detailed']).optional().describe("default 'standard' (web, AR and game sized)"), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { image: z.string().describe(IMG_IN + '; one object, at least 128 px a side'), quality: z.enum(['standard', 'detailed']).optional().describe("default 'standard' (web, AR and game sized)"), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36486,7 +36627,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('upscale_image', {
     title: 'Upscale an image',
     description: "Upscale a PICTURE 2x or 4x, same picture, sharper and bigger (upscale_video is for video). Output up to 36 MP; a 4x past that is refused with 2x offered. Priced by output size; dryRun returns this picture's price. Lands in the Library.",
-    inputSchema: { image: z.string().describe(IMG_IN), factor: z.union([z.literal(2), z.literal(4)]).optional().describe('2 (default) or 4'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { image: z.string().describe(IMG_IN), factor: z.union([z.literal(2), z.literal(4)]).optional().describe('2 (default) or 4'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { image: z.string().optional(), width: z.number().optional(), height: z.number().optional(), factor: z.number().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36502,7 +36643,7 @@ function memoryNoteVerdict(text) {
       prompt: z.string().optional().describe('optional: which moment, or what the still is for'),
       aspectRatio: z.enum(['1:1', '9:16', '16:9', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '21:9', '1:4', '4:1', '1:8', '8:1']).optional().describe("default: the video's own frame"),
       size: z.enum(['1K', '2K', '4K']).optional().describe("default '2K'"),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { image: z.string().optional(), width: z.number().nullable().optional(), height: z.number().nullable().optional(), aspectRatio: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36514,7 +36655,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('split_vocals', {
     title: 'Remove vocals (split a song into stems)',
     description: "VOCAL REMOVER: a song, voice note, video or video post link split into vocals, an instrumental (everything but the voice), and drums, bass and other, each its own MP3. Up to 10 minutes. Priced by the seconds of sound; dryRun returns the price ('up to' when the length cannot be read first).",
-    inputSchema: { audio: z.string().describe('the song or video: an https / upload_file URL, a post link, or a local path on the CLI'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { audio: z.string().describe('the song or video: an https / upload_file URL, a post link, or a local path on the CLI'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { vocals: z.string().optional(), instrumental: z.string().nullable().optional(), stems: z.record(z.string(), z.string()).optional(), seconds: z.number().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36526,7 +36667,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('video_filter', {
     title: 'Apply a retro or camera filter to a video',
     description: "VIDEO FILTERS on the whole clip, sound kept, out at up to 720p, up to 60 s: vhs (VHS tape), crt (old TV), glitch, night_vision, thermal, rainbow_thermal, black_hot, white_hot, old_phone, retro_pop. Our own render, no AI model; a small price per 10 s (dryRun returns it).",
-    inputSchema: { video: z.string().describe(VID_IN), look: z.enum(['vhs', 'crt', 'glitch', 'night_vision', 'thermal', 'rainbow_thermal', 'black_hot', 'white_hot', 'old_phone', 'retro_pop']).describe('the look'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { video: z.string().describe(VID_IN), look: z.enum(['vhs', 'crt', 'glitch', 'night_vision', 'thermal', 'rainbow_thermal', 'black_hot', 'white_hot', 'old_phone', 'retro_pop']).describe('the look'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { video: z.string().optional(), look: z.string().optional(), seconds: z.number().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36542,7 +36683,7 @@ function memoryNoteVerdict(text) {
       subject: z.union([z.string(), z.array(z.string()).min(1).max(6)]).optional().describe("what to cut out, in words ('the drink can'), or a list (one cut-out each); leave out to remove the whole background"),
       placement: z.enum(['original', 'centered']).optional().describe("with subject: 'original' (default) keeps the canvas position, 'centered' centres it"),
       size: z.enum(['1K', '2K', '4K']).optional().describe("with subject: output size (default '2K')"),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { image: z.string().optional(), images: z.array(z.string()).optional().describe('one cut-out per subject, in order'), subjects: z.array(z.string()).optional(), note: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36564,7 +36705,7 @@ function memoryNoteVerdict(text) {
       glass: z.enum(['through', 'surface']).optional().describe("depth only: 'through' (default) or 'surface'"),
       note: z.string().optional().describe("optional steering in words, e.g. 'ignore the reflections in the window'"),
       size: z.enum(['1K', '2K', '4K']).optional().describe("default '2K'"),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { image: z.string().optional(), mode: z.string().optional(), legend: z.string().optional(), size: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -36576,7 +36717,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('vectorize_image', {
     title: 'PNG to SVG (trace a picture into a vector)',
     description: "PNG TO SVG: trace an existing PICTURE (a logo, an icon, a flat illustration, a PNG, JPG or WebP) into an editable SVG, plus a PNG preview of it. The same picture, not a new one (generate_image paints a new vector from words). Any size: a small logo is scaled up and a big photo scaled down before tracing. stacking layered (default) stacks the shapes, easiest to edit; cutout makes no two shapes overlap, for vinyl cutters, plotters and screen printing. A flat price per picture; dryRun returns it. Lands in the Library.",
-    inputSchema: { image: z.string().describe(IMG_IN), stacking: z.enum(['layered', 'cutout']).optional().describe('layered (default) or cutout'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { image: z.string().describe(IMG_IN), stacking: z.enum(['layered', 'cutout']).optional().describe('layered (default) or cutout'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { image: z.string().optional(), preview: z.string().nullable().optional(), stacking: z.string().optional(), creditsUsed: z.number().nullable().optional() },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36587,7 +36728,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('cut_out_video_background', {
     title: 'Remove the background from a video',
     description: "Cut the subject out of a VIDEO frame by frame: a transparent WebM plus a green-screen MP4 of the same cut (for editors and phones that cannot read transparency). background puts it on a NEW one: a colour (white, #1e90ff), a picture, or a scene in words (made as an image and priced as one). To change the background of a cut already made, pass its transparent WebM as cut: the cut is reused, and a colour or picture costs nothing. Priced on the clip's frames; dryRun returns the price.",
-    inputSchema: { video: z.string().describe(VID_IN), background: z.string().optional().describe('a new background: a colour name or #hex, a picture (URL, Library id, local path), or words describing a scene'), cut: z.string().optional().describe('the transparent WebM of an earlier cut, reused instead of cutting again'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { video: z.string().describe(VID_IN), background: z.string().optional().describe('a new background: a colour name or #hex, a picture (URL, Library id, local path), or words describing a scene'), cut: z.string().optional().describe('the transparent WebM of an earlier cut, reused instead of cutting again'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36603,7 +36744,7 @@ function memoryNoteVerdict(text) {
   server.registerTool('reangle_image', {
     title: 'Turn the camera around a picture',
     description: "A NEW CAMERA ANGLE ON A PICTURE: the camera turns around the subject, label and face kept. horizontal 0-360 (0 front, 90 its right side, 180 behind, 270 its left), vertical -30 (looking up) to 90 (straight down), zoom 0 (wide) to 10 (close). One picture per call; for a video, re-shoot it instead. Paid per megapixel; dryRun returns the price. A real person's photo: " + LIKENESS_TERMS,
-    inputSchema: { image: z.string().describe(IMG_IN), horizontal: z.number().min(0).max(360).optional().describe('default 45'), vertical: z.number().min(-30).max(90).optional().describe('default 0'), zoom: z.number().min(0).max(10).optional().describe('default 5'), dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged') },
+    inputSchema: { image: z.string().describe(IMG_IN), horizontal: z.number().min(0).max(360).optional().describe('default 45'), vertical: z.number().min(-30).max(90).optional().describe('default 0'), zoom: z.number().min(0).max(10).optional().describe('default 5'), dryRun: z.boolean().optional().describe('price only, nothing is made') },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
@@ -36625,7 +36766,7 @@ function memoryNoteVerdict(text) {
       creator: z.string().optional().describe("realistic only: a preset person or a saved creator's name. " + LIKENESS_TERMS), singer: z.string().optional().describe('the AI singer or character in words'),
       vocal: z.enum(['female', 'male']).optional(), lyrics: z.string().optional().describe('your own lyrics instead'),
       aspectRatio: z.enum(['9:16', '1:1', '16:9']).optional(), resolution: z.enum(['720p', '1080p']).optional(), captions: z.boolean().optional(), endCard: z.boolean().optional(),
-      dryRun: z.boolean().optional().describe('price only: nothing made, nothing charged'),
+      dryRun: z.boolean().optional().describe('price only, nothing is made'),
     },
     outputSchema: { ...JOB_OUT },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -37027,7 +37168,7 @@ function memoryNoteVerdict(text) {
     title: 'Competitor teardown',
     description: "Use this when the user asks how a competitor advertises, what its ad strategy is, or where the openings against it are. It turns the competitor's ads into a playbook: their opening-hook MIX, longest-running campaign THEMES, the WHITE SPACE nobody in their set runs, 2-3 render-ready COUNTER-PLAYS, and the territories they own that you should avoid. Pass `competitor` {name, domain?}. Pass `ads` (raw ad objects from a prior pull_competitor_ads / search_meta_ads call) to tear down exactly those, or omit it and this pulls the competitor's longest-running Meta ads first. Tailored to the saved brand. Usually costs 5 to 10 credits; passing ads saves only the ad lookup.",
     inputSchema: {
-      competitor: z.object({ name: z.string().describe('the competitor brand name'), domain: z.string().optional().describe('their domain — sharpens the auto-pull page match') }).describe('the competitor to tear down'),
+      competitor: z.object({ name: z.string().describe('the competitor brand name'), domain: z.string().optional().describe('their domain — sharpens the auto-pull page match') }).describe('the competitor to tear down: its name, or its own website; for a social profile or store link, send the name'),
       ads: z.array(z.object({}).passthrough()).optional().describe('ad objects to tear down (from pull_competitor_ads / search_meta_ads). Omit to auto-pull their Meta ads first.'),
       language: z.string().optional().describe('output language, the one the user writes in; omitted: the account\'s language setting, else English'),
     },
@@ -37280,13 +37421,13 @@ function memoryNoteVerdict(text) {
   }));
   server.registerTool('list_meta_posts', {
     title: 'List the Page’s / Instagram account’s own posts',
-    description: "List the connected Facebook Page's or Instagram account's OWN existing posts — id, caption, permalink, publish date and format. THIS IS THE TOOL THAT GETS YOU THE postId every other Meta read needs: meta_post_insights, list_meta_comments and manage_meta_post all require one. Use it for \"how did our last few posts do\", to find a post the user describes loosely, or before backfill_posts. Pass target:'instagram' for the linked IG account (Stories are excluded — Meta's media edge does not return them); Facebook hides unpublished drafts unless you ask for them. Only ever reads a Page the brand has connected. Read-only, 0 credits.",
+    description: "List the connected Facebook Page's or Instagram account's OWN existing posts — id, caption, permalink, publish date and format. THIS IS THE TOOL THAT GETS YOU THE postId every other Meta read needs: meta_post_insights, list_meta_comments and manage_meta_post all require one. Use it for \"how did our last few posts do\", to find a post the user describes loosely, or before backfill_posts. Pass target:'instagram' for the linked IG account (Stories are excluded — Meta's media edge does not return them); Facebook hides unpublished drafts unless you ask for them. Only ever reads a Page the brand has connected. Read-only, free.",
     inputSchema: {
       tagged: z.boolean().optional().describe('list posts OTHER accounts tagged the brand in (UGC, creator posts, partner mentions), with each author, instead of the brand’s own posts. Instagram by default; with target:"facebook", the public posts that tag the Facebook Page. Free.'),
       visitorPosts: z.boolean().optional().describe('FACEBOOK — list the posts OTHER PEOPLE published on the Page (reviews, questions, complaints left on the Page itself), with each author, instead of the Page’s own posts. Free.'),
       ...MANAGE_BRAND,
       target: z.enum(['facebook', 'instagram']).optional().describe("default facebook; 'instagram' reads the Page's linked IG business account"),
-      account: z.string().optional().describe('which Instagram account — an @handle or id from list_connector_accounts("instagram"). Needed when several are linked, and the way an Instagram Login (standalone) account is reached; omit for the one Page-linked account.'),
+      account: z.string().optional().describe('@handle or id from list_connector_accounts("instagram"); needed when several are linked or for an Instagram Login account. Omit for the one Page-linked account.'),
       pageId: z.string().optional().describe('which connected Page — omit when the profile has only one'),
       limit: z.number().optional().describe('how many posts (default 25, max 100)'),
       cursor: z.string().optional().describe('paging cursor returned by a previous call'),
@@ -37309,7 +37450,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('list_published_posts', {
     title: 'List what this brand has published',
-    description: "List every post Hermoso has recorded publishing for this brand, newest first, across all channels — channel, permalink, caption, format, the HOOK and SUBJECT it was written to, and its measured engagement. The WHOLE history, no cap: pass the reply's nextCursor as `cursor` for older posts. Each row says how it was recorded: 'captured' (written at publish time — the hook is what the author intended) or 'backfilled' (reconstructed from the platform afterwards). A dash for engagement means the platform reported no number — NOT zero. Read-only, 0 credits.",
+    description: "List every post Hermoso has recorded publishing for this brand, newest first, across all channels — channel, permalink, caption, format, the HOOK and SUBJECT it was written to, and its measured engagement. The WHOLE history, no cap: pass the reply's nextCursor as `cursor` for older posts. Each row says how it was recorded: 'captured' (written at publish time — the hook is what the author intended) or 'backfilled' (reconstructed from the platform afterwards). A dash for engagement means the platform reported no number — NOT zero. Read-only, free.",
     inputSchema: {
       ...MANAGE_BRAND,
       channel: z.string().optional().describe('filter to one channel: facebook, instagram, threads, x, linkedin, youtube, tiktok, pinterest, bluesky, google_business'),
@@ -37332,7 +37473,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('list_hooks', {
     title: 'The hook + setting libraries, and which hooks are working',
-    description: "The curated menu of VISUAL scroll-stop HOOKS (how an ad opens) and SETTINGS (where it is staged) that plan_ad and render_ad accept, PLUS this brand's measured traction per hook. Call it before planning an ad to pick a hook deliberately instead of letting the model improvise one, and call it after publishing to see which ones are actually landing. Three things it will not do: it never recommends a hook from thin data — a verdict is SUPPRESSED below 5 measured posts and the reason is stated; it never compares across channels; and it reports hooks you have NEVER TRIED as a fact, not as advice, because 'you haven't tried this' is an observation and 'you should' would be a verdict drawn from zero data. A hook marked unusable in this brief says WHY (an on-screen-text hook cannot ride an authentic/UGC render, which carries zero on-screen text). Read-only, 0 credits.",
+    description: "The curated menu of VISUAL scroll-stop HOOKS (how an ad opens) and SETTINGS (where it is staged) that plan_ad and render_ad accept, PLUS this brand's measured traction per hook. Call it before planning an ad to pick a hook deliberately instead of letting the model improvise one, and call it after publishing to see which ones are actually landing. Three things it will not do: it never recommends a hook from thin data — a verdict is SUPPRESSED below 5 measured posts and the reason is stated; it never compares across channels; and it reports hooks you have NEVER TRIED as a fact, not as advice, because 'you haven't tried this' is an observation and 'you should' would be a verdict drawn from zero data. A hook marked unusable in this brief says WHY (an on-screen-text hook cannot ride an authentic/UGC render, which carries zero on-screen text). Read-only, free.",
     inputSchema: {
       channel: z.string().optional().describe('restrict the performance half to one channel (facebook, instagram, threads, x, linkedin, youtube, tiktok, pinterest, bluesky)'),
       authentic: z.boolean().optional().describe('true if the planned ad is an authentic/UGC/creator-register render — on-screen-text hooks are then reported unusable, with the reason'),
@@ -37367,7 +37508,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('list_templates', {
     title: 'Industry ad templates',
-    description: "Ready-to-run ad BRIEFS by industry: dropshipping, ecommerce, mobile apps, restaurants, real estate and local services (12 trades: plumbers, electricians, hvac, roofers, landscapers, house-cleaners, pest-control, auto-repair, salons, med-spas, dentists, gyms). Compact list by default; pass `id` for one template in full: its brief (filled with the active profile's name, and the trade's specifics when `trade` is given), what the user must supply, the recommended format/aspect/length, and its web deep link. To run one, fill the [square-bracket] slots from what the user gave you, then pass the brief to plan_ad as `product` (with its format and durationSeconds) and render the plan (render_ad for video, generate_image for images). Every part is editable: a template is a shortcut, not a lane, so change or ignore anything that does not fit. These are NOT the native HTML formats of make_template_ad. Read-only, 0 credits.",
+    description: "Ready-to-run ad BRIEFS by industry: dropshipping, ecommerce, mobile apps, restaurants, real estate and local services (12 trades: plumbers, electricians, hvac, roofers, landscapers, house-cleaners, pest-control, auto-repair, salons, med-spas, dentists, gyms). Compact list by default; pass `id` for one template in full: its brief (filled with the active profile's name, and the trade's specifics when `trade` is given), what the user must supply, the recommended format/aspect/length, and its web deep link. To run one, fill the [square-bracket] slots from what the user gave you, then pass the brief to plan_ad as `product` (with its format and durationSeconds) and render the plan (render_ad for video, generate_image for images). Every part is editable: a template is a shortcut, not a lane, so change or ignore anything that does not fit. These are NOT the native HTML formats of make_template_ad. Read-only, free.",
     inputSchema: {
       vertical: z.string().optional().describe('dropshipping | ecommerce | mobile-app | restaurants | real-estate | local-services; omit for all'),
       trade: z.string().optional().describe('for local services: plumbers, electricians, hvac, roofers, landscapers, house-cleaners, pest-control, auto-repair, salons, med-spas, dentists or gyms. Fills the trade specifics into the brief'),
@@ -37408,7 +37549,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('post_performance', {
     title: 'Which hooks and subjects are getting traction',
-    description: "Which posts, hooks or subjects work best, or what works in PAID ADS. It groups the brand's published posts by `axis` (default hook), reports engagement RATE per channel, and ranks best and worst POSTS per channel. Name a post by its creative (what it shows, format, link), not its caption. Three rules (say so; never paper over): (1) it never sums metrics across channels; (2) it SUPPRESSES a verdict below 5 measured posts; (3) a post with no recorded hook (posted outside Hermoso, or backfilled with no creation match) never votes on hooks but counts in channel/format totals. Present `finding` verbatim, or why there is none. source:'paid' (Meta for now, never mixed with posts): which axes link to better or worse results, with the ads, dates and counts behind each, or that it is too early. Print its `summary` verbatim; it is a link, not a cause. Read-only, 0 credits.",
+    description: "Which posts, hooks or subjects work best, or what works in PAID ADS. It groups the brand's published posts by `axis` (default hook), reports engagement RATE per channel, and ranks best and worst POSTS per channel. Name a post by its creative (what it shows, format, link), not its caption. Three rules (say so; never paper over): (1) it never sums metrics across channels; (2) it SUPPRESSES a verdict below 5 measured posts; (3) a post with no recorded hook (posted outside Hermoso, or backfilled with no creation match) never votes on hooks but counts in channel/format totals. Present `finding` verbatim, or why there is none. source:'paid' (Meta for now, never mixed with posts): which axes link to better or worse results, with the ads, dates and counts behind each, or that it is too early. Print its `summary` verbatim; it is a link, not a cause. Read-only, free.",
     inputSchema: {
       ...MANAGE_BRAND,
       source: z.enum(['posts', 'paid']).optional().describe("'paid' = paid ads; omit for posts"),
@@ -37442,7 +37583,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('diagnose_posts', {
     title: 'What to fix next, post by post',
-    description: 'WHAT TO FIX NEXT, post by post, and the tool that fixes it: post_performance says which hook is AHEAD; this says what is WRONG with a post. Under-distributed is A HOOK PROBLEM (change the opening: mine_angles, then list_hooks, then plan_variations). Seen but not held is A RETENTION PROBLEM (plan_variations to rebuild the middle against the same hook). Seen, held and still not converting is AN OFFER PROBLEM. FOUR REFUSALS, to repeat rather than paper over: (1) a post younger than ~24h is TOO EARLY, never a failure; (2) a metric the platform does not publish is UNMEASURED, never zero (Facebook has published no post reach since 2026-06-15, Reddit publishes no impressions, Google Business nothing per post); (3) below 5 measured posts on a channel there is no brand baseline, and the ONLY fallback is a published short-video hook floor that is NOT our measured number and does not transfer off TikTok/Instagram/YouTube: attribute it as the output does; (4) \'nothing here needs fixing\' is a real answer, not a failure to look. Hermoso cannot see conversions for an organic post (no channel reports them against a post id), so the offer rung runs ONLY when the user says they are not converting and you pass converting:false. Print `summary` verbatim. Read-only, 0 credits.',
+    description: 'WHAT TO FIX NEXT, post by post, and the tool that fixes it: post_performance says which hook is AHEAD; this says what is WRONG with a post. Under-distributed is A HOOK PROBLEM (change the opening: mine_angles, then list_hooks, then plan_variations). Seen but not held is A RETENTION PROBLEM (plan_variations to rebuild the middle against the same hook). Seen, held and still not converting is AN OFFER PROBLEM. FOUR REFUSALS, to repeat rather than paper over: (1) a post younger than ~24h is TOO EARLY, never a failure; (2) a metric the platform does not publish is UNMEASURED, never zero (Facebook has published no post reach since 2026-06-15, Reddit publishes no impressions, Google Business nothing per post); (3) below 5 measured posts on a channel there is no brand baseline, and the ONLY fallback is a published short-video hook floor that is NOT our measured number and does not transfer off TikTok/Instagram/YouTube: attribute it as the output does; (4) \'nothing here needs fixing\' is a real answer, not a failure to look. Hermoso cannot see conversions for an organic post (no channel reports them against a post id), so the offer rung runs ONLY when the user says they are not converting and you pass converting:false. Print `summary` verbatim. Read-only, free.',
     inputSchema: {
       channel: z.string().optional().describe('restrict to one channel: facebook, instagram, threads, x, linkedin, youtube, tiktok, pinterest, bluesky'),
       limit: z.number().optional().describe('how many recent posts to diagnose (default 25, max 200). The baseline is always built from EVERY post recorded for the brand, never only these, so a bad month can never become its own definition of normal.'),
@@ -37508,7 +37649,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('analytics_dashboard', {
     title: 'This week vs last week, in one read',
-    description: "Use this for \"how did we do this week compared with last week\" (or this month, the last 30 days, any dates): one read across the brand's connected channels with every number as current, previous, change and % change — posts, reach in each platform's own unit (views, impressions or reach), engagement, engagement rate and follower change, per channel — plus a day-by-day series, the top posts and the most recent posts of the window. The previous window is always the same number of days immediately before (this_week = Monday to today against last Monday to the same weekday). Reach and engagement are never added across platforms, a number a platform does not share is unknown with the reason (never 0), and YouTube is shown without our own totals or changes (YouTube's API policy). Numbers belong to the day a post was published, so the previous window's posts have had longer to collect. Read-only, 0 credits.",
+    description: "Use this for \"how did we do this week compared with last week\" (or this month, the last 30 days, any dates): one read across the brand's connected channels with every number as current, previous, change and % change — posts, reach in each platform's own unit (views, impressions or reach), engagement, engagement rate and follower change, per channel — plus a day-by-day series, the top posts and the most recent posts of the window. The previous window is always the same number of days immediately before (this_week = Monday to today against last Monday to the same weekday). Reach and engagement are never added across platforms, a number a platform does not share is unknown with the reason (never 0), and YouTube is shown without our own totals or changes (YouTube's API policy). Numbers belong to the day a post was published, so the previous window's posts have had longer to collect. Read-only, free.",
     inputSchema: {
       ...STORE_BRAND,
       period: z.enum(['last_7_days', 'last_30_days', 'last_90_days', 'this_week', 'this_month']).optional().describe('default last_7_days'),
@@ -37533,7 +37674,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('post_metrics_timeline', {
     title: 'Every reading of one post',
-    description: "Every reading Hermoso took of one of the brand's published posts, oldest first, with the numbers exactly as the platform reported them at that moment (a failed reading stays in the list as a failure, never as zeros), and one row per day. Posts are read about 24 hours and 7 days after they go out; open a tracking window (manage_post_tracking) to read one daily for up to 90 days. Pass postId: the record id from list_published_posts, the platform's own post id, or the post's link. Read-only, 0 credits.",
+    description: "Every reading Hermoso took of one of the brand's published posts, oldest first, with the numbers exactly as the platform reported them at that moment (a failed reading stays in the list as a failure, never as zeros), and one row per day. Posts are read about 24 hours and 7 days after they go out; open a tracking window (manage_post_tracking) to read one daily for up to 90 days. Pass postId: the record id from list_published_posts, the platform's own post id, or the post's link. Read-only, free.",
     inputSchema: {
       ...STORE_BRAND,
       postId: z.string().describe('the post record id (list_published_posts), the platform post id, or the post link'),
@@ -37550,7 +37691,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('post_authenticity', {
     title: 'Do our post\'s views look real?',
-    description: "Authenticity score (0-100) for the brand's OWN posts: the same score Hermoso gives creator-campaign posts, from the readings the platform reported. Higher means the views look like real people watching; every point taken off names its reason (engagement far below views, views that jumped between readings with no new engagement, a view count that went down, comments with no likes), and `confidence` (0-1) says how much it rests on. Pass postId for one post, or omit it to list the brand's scored posts lowest first (minScore / maxScore to find the ones that look inflated). A platform that shares no views (Facebook) and YouTube (its API policy) get no score, with the reason. Never removes or flags a post anywhere. Read-only, 0 credits.",
+    description: "Authenticity score (0-100) for the brand's OWN posts: the same score Hermoso gives creator-campaign posts, from the readings the platform reported. Higher means the views look like real people watching; every point taken off names its reason (engagement far below views, views that jumped between readings with no new engagement, a view count that went down, comments with no likes), and `confidence` (0-1) says how much it rests on. Pass postId for one post, or omit it to list the brand's scored posts lowest first (minScore / maxScore to find the ones that look inflated). A platform that shares no views (Facebook) and YouTube (its API policy) get no score, with the reason. Never removes or flags a post anywhere. Read-only, free.",
     inputSchema: {
       ...STORE_BRAND,
       postId: z.string().optional().describe('one post: record id, platform post id or link; omit to list'),
@@ -37593,7 +37734,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('analytics_changes', {
     title: 'Post readings recorded since my last sync',
-    description: "For an integration keeping its own copy of the brand's post numbers: a cursor feed of every reading recorded since the cursor, across all of the brand's posts, in one call instead of one per post. FIRST call with no cursor: it returns no rows and the current cursor; store it, then call with it to receive only what was recorded after (pass back the cursor each page returns; hasMore says there is another page). fromStart:true pages through every reading held instead. Each row is one reading: the post, when it was read, and the numbers as the platform reported them (or the failure). Read-only, 0 credits.",
+    description: "For an integration keeping its own copy of the brand's post numbers: a cursor feed of every reading recorded since the cursor, across all of the brand's posts, in one call instead of one per post. FIRST call with no cursor: it returns no rows and the current cursor; store it, then call with it to receive only what was recorded after (pass back the cursor each page returns; hasMore says there is another page). fromStart:true pages through every reading held instead. Each row is one reading: the post, when it was read, and the numbers as the platform reported them (or the failure). Read-only, free.",
     inputSchema: {
       ...STORE_BRAND,
       cursor: z.string().optional(), limit: z.number().optional().describe('1-500 (default 100)'),
@@ -37611,7 +37752,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('metrics_query', {
     title: 'Query metrics with groupBy and granularity',
-    description: "One metrics read over what Hermoso already measures, shaped the way a report wants it. entity posts (posts, measured, reach, engagement, engagementRate for posts PUBLISHED in the window; groupBy channel, account, media, hour, dayOfWeek, post), accounts (followers and followerChange per account from the daily follower reading; groupBy account, channel or none) or inbox (received, sent, response times, reply rate; groupBy none or channel). granularity total, day, week (weeks start Monday) or month. Window: days (default 30) or fromDate + toDate. Reach and engagement are never added across platforms: a grouping that would pool them is split by channel, and the reply says so. metrics_catalog lists every metric, grouping and limit. Read-only, 0 credits.",
+    description: "One metrics read over what Hermoso already measures, shaped the way a report wants it. entity posts (posts, measured, reach, engagement, engagementRate for posts PUBLISHED in the window; groupBy channel, account, media, hour, dayOfWeek, post), accounts (followers and followerChange per account from the daily follower reading; groupBy account, channel or none) or inbox (received, sent, response times, reply rate; groupBy none or channel). granularity total, day, week (weeks start Monday) or month. Window: days (default 30) or fromDate + toDate. Reach and engagement are never added across platforms: a grouping that would pool them is split by channel, and the reply says so. metrics_catalog lists every metric, grouping and limit. Read-only, free.",
     inputSchema: {
       ...STORE_BRAND,
       entity: z.enum(['posts', 'accounts', 'inbox']).optional().describe('default posts'),
@@ -37638,7 +37779,7 @@ function memoryNoteVerdict(text) {
 
   server.registerTool('metrics_catalog', {
     title: 'Metrics catalog: what can be queried',
-    description: 'The catalog behind metrics_query: for posts, accounts and inbox, every metric with its unit and the channels that report it, the groupBy values, granularities, longest window and row limits, plus each channel\'s own reach and engagement vocabulary and which platforms share no per-post numbers. Read it once; it changes only when Hermoso adds a metric. Read-only, 0 credits.',
+    description: 'The catalog behind metrics_query: for posts, accounts and inbox, every metric with its unit and the channels that report it, the groupBy values, granularities, longest window and row limits, plus each channel\'s own reach and engagement vocabulary and which platforms share no per-post numbers. Read it once; it changes only when Hermoso adds a metric. Read-only, free.',
     inputSchema: {},
     outputSchema: { entities: z.any().optional(), channels: z.any().optional(), rules: z.array(z.string()).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

@@ -1526,7 +1526,7 @@ export const SCHEDULER_FIRST_NO_CHANNEL = 'Hermoso, help me connect my first soc
 export const CURATED_CONSENT = Object.freeze({
   'directory-research': Object.freeze({
     line: 'It can search public ad libraries and social posts for competitor research. It only reads: nothing is posted or changed on any account. Searches use your Hermoso credits.',
-    first: 'Hermoso, show me the Meta ads my top competitor is running right now',
+    first: 'Hermoso, show me the ads one of my competitors is running right now and which have run longest. Ask me which competitor.',
   }),
   'directory-scheduler': Object.freeze({
     line: 'It can publish and schedule posts to the social accounts you connected, list what is scheduled, and read and reply to comments and messages on those accounts. Each post, change and reply is shown to you as a preview and runs only after you approve it.',
@@ -1544,7 +1544,7 @@ export const CURATED_CONSENT = Object.freeze({
   }),
   'directory-creators': Object.freeze({
     line: 'It can find creators, run your creator campaigns, invite creators and review the posts they submit. Approved posts earn the pay set for each campaign; payouts are made through Stripe in the Hermoso app, automatically where you turned that on there, and nothing here charges a card. Invites, changes and decisions come back as a preview first and run once confirmed.',
-    first: 'Hermoso, find TikTok and Instagram creators who post about my niche, with their public follower and view counts',
+    first: 'Hermoso, find TikTok and Instagram creators who already post about what I sell. Ask me what I sell.',
   }),
   'directory-launch': Object.freeze({
     line: 'It can publish the website files you provide on Hermoso hosting, connect your domain, manage DNS records and email forwarding on domains you registered through Hermoso, set up payments on your site through Stripe, and show the visits, sign-ups and payments on your site. Publishing or taking down a site, and each domain, DNS, email forwarding and payment-mode change, is shown to you as a preview and runs only after you approve it. Nothing is bought from here.',
@@ -1556,7 +1556,7 @@ export const CURATED_CONSENT = Object.freeze({
   }),
   'directory-seo': Object.freeze({
     line: 'It can check whether AI answers name your brand, audit your pages for search engines and AI answers, write llms.txt, structured data, briefs and blog posts, publish to your site and connected blogs, and submit pages to Google, Bing and IndexNow. Each publish and change is shown to you as a preview and runs only after you approve it.',
-    first: 'Hermoso, do AI answers recommend my brand when buyers ask about my category?',
+    first: 'Hermoso, check my website and tell me what to fix first so Google and AI answers recommend it. Ask me for the address.',
   }),
   'directory-email': Object.freeze({
     line: 'It can find businesses to contact and the address each one publishes, keep your lead list, send emails from your own mailbox and sequences that can also send texts and chat messages from your connected accounts, sort the replies, draft answers, and update your HubSpot. A send or a sequence start comes back as a preview first and runs once confirmed. After that, follow-ups, scheduled emails and any automatic answers you switched on go out by themselves.',

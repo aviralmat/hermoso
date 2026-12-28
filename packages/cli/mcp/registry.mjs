@@ -4,6 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { registerTools, MCP_INSTRUCTIONS, TOOL_GROUP_NAMES, TOOL_GROUPS, canonToolGroups, toolPriceOf } from './tools.mjs';
 import { FLAGGED_OFF_TOOLS } from './roster-scope.mjs';
 import { connectedProviders } from './client.mjs';
+import { settleOneMeaning } from './arg-guard.mjs';
 
 export { TOOL_GROUP_NAMES, TOOL_GROUPS };
 
@@ -71,7 +72,7 @@ export function inventory() {
   }));
 }
 
-export function coerceArg(schema, key, raw) {
+export function coerceArg(schema, key, raw, tool = '') {
   const prop = schema?.properties?.[key];
   if (!prop) return { unknown: true };
   const type = Array.isArray(prop.type) ? prop.type.find((t) => t !== 'null') : prop.type;
@@ -105,7 +106,10 @@ export function coerceArg(schema, key, raw) {
   }
   if (type === 'object') {
     try { return { ok: true, value: JSON.parse(s) }; }
-    catch { return { message: `--${key} takes an object. Pass it inside --json '{"${key}":{…}}'` }; }
+    catch {
+      const v = settleOneMeaning(tool, { [key]: s })[key]; if (v && typeof v === 'object') return { ok: true, value: v };
+      return { message: `--${key} takes an object. Pass it inside --json '{"${key}":{…}}'` };
+    }
   }
   return { ok: true, value: s };
 }
