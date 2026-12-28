@@ -5800,6 +5800,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, wrap(async (a) => {
     const r = await apiPost('/api/bluesky/post', a);
+    if (r?.queued) return ok(`${r.note} It is not live yet, and nothing else is needed: do not post it again. get_job("${r.jobId}") reports the link once it is out.`, r);
     return ok(r.note || `Posted to Bluesky — ${r.url || ''}`, r);
   }));
 
@@ -9793,6 +9794,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, publishWrap(async (a) => {
     const d = await apiPost('/api/linkedin/post', a);
+    if (d?.queued) return ok(`${d.note} It is not live yet, and nothing else is needed: do not post it again. get_job("${d.jobId}") reports the link once it is out.`, d);
     if (d?.idempotentReplay) return ok(`${d.note} (Nothing was posted a second time.)`, d);
     return ok(`Published to LinkedIn${d.url ? ` — ${d.url}` : '.'}${d.extrasNote ? ` ${d.extrasNote}` : ''}`, d);
   }));
@@ -10197,6 +10199,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, publishWrap(async (a) => {
     const d = await apiPost('/api/pinterest/pin', a);
+    if (d?.queued) return ok(`${d.note} It is not live yet, and nothing else is needed: do not post it again. get_job("${d.jobId}") reports the link once it is out.`, d);
     if (d?.idempotentReplay) return ok(`${d.note} (Nothing was pinned a second time.)`, d);
     return ok(`Pinned to Pinterest${d.carousel ? ` as a ${d.slides}-slide carousel` : ''}${d.url ? ` — ${d.url}` : '.'}${d.note ? ` ${d.note}` : ''}`, d);
   }));
@@ -29285,6 +29288,7 @@ function buildTools(rawServer, opts = {}, sink = null) {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, publishWrap(async (a) => {
     const d = await apiPost('/api/linkedin/org-post', a);
+    if (d?.queued) return ok(`${d.note} It is not live yet, and nothing else is needed: do not post it again. get_job("${d.jobId}") reports the link once it is out.`, d);
     if (d?.idempotentReplay) return ok(`${d.note} (Nothing was posted a second time.)`, d);
     return ok(`${d.note}${d.carousel ? ` It is a ${d.slides}-slide MultiImage post — one post the reader swipes through.` : ''}${d.extrasNote ? ` ${d.extrasNote}` : ''} ${d.url || ''}`, d);
   }));

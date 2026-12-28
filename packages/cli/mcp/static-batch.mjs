@@ -1,4 +1,6 @@
 
+import { plainWords, splitWords, otherAlphabet } from './plain-words.mjs';
+
 export const STATIC_BATCH = Object.freeze({
   COUNT_MAX: 20,
   COUNT_DEFAULT: 4,
@@ -8,9 +10,9 @@ export const STATIC_BATCH = Object.freeze({
   QUEUE_PER_CALL: 12,
 });
 
-const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+const norm = plainWords;
 const STOP = /^(the|and|for|with|of|by|a|an|in|on)$/;
-const tokens = (s) => norm(s).split(' ').filter((w) => w.length > 1 && !STOP.test(w));
+const tokens = (s) => splitWords(norm(s), 2).filter((w) => !STOP.test(w));
 
 export function catalogOf(brand) {
   const b = brand && typeof brand === 'object' ? brand : {};
@@ -69,7 +71,7 @@ export function productNamedIn(catalog, text, { brandName = '' } = {}) {
   const asked = new Set(tokens(text).map(fold));
   if (!rows.length || !asked.size) return none;
   const brandToks = new Set(tokens(brandName).map(fold));
-  const own = rows.map((r) => [...new Set(tokens(r.title).map(fold).filter((t) => t.length > 2 && !/\d/.test(t) && !VAGUE.test(t) && !brandToks.has(t)))]);
+  const own = rows.map((r) => [...new Set(tokens(r.title).map(fold).filter((t) => (t.length > 2 || otherAlphabet(t)) && !/\d/.test(t) && !VAGUE.test(t) && !brandToks.has(t)))]);
   const df = new Map(); own.forEach((ts) => ts.forEach((t) => df.set(t, (df.get(t) || 0) + 1)));
   const cap = rows.length === 1 ? 1 : Math.max(1, Math.floor(rows.length / 2));
   const scored = rows.map((r, i) => {
