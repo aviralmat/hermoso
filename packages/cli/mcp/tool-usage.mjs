@@ -11,7 +11,7 @@ const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const FLUSH_MS = 15_000, FLUSH_AT = 25, DISTINCT_MAX = 400;
 let _buf = new Map(), _n = 0, _timer = null, _hooked = false, _inflight = null;
 
-export function recordToolUsage(tool, { ok = true, answered = false, credits = 0 } = {}) {
+export function recordToolUsage(tool, { ok = true, answered = false, credits = 0, reason = '', text = '', code = '', status = 0 } = {}) {
   try {
     const name = String(tool || '');
     if (!NAME_RE.test(name)) return;
@@ -19,7 +19,7 @@ export function recordToolUsage(tool, { ok = true, answered = false, credits = 0
     const ctx = mcpCtx.getStore();
     const sink = globalThis[SINK];
     if (ctx || sink) {
-      if (ctx && typeof sink === 'function') sink({ tool: name, ok: !!ok, answered: !ok && !!answered, credits: cr, accountId: ctx.accountId || null, client: String(ctx.client || ''), ua: String(ctx.ua || ''), surface: ctx.surface || 'hosted', src: String(ctx.src || '') });
+      if (ctx && typeof sink === 'function') sink({ tool: name, ok: !!ok, answered: !ok && !!answered, credits: cr, accountId: ctx.accountId || null, client: String(ctx.client || ''), ua: String(ctx.ua || ''), surface: ctx.surface || 'hosted', src: String(ctx.src || ''), listing: String(ctx.listing || ''), ...(!ok && !answered ? { reason: String(reason || '').slice(0, 400), text: String(text || '').slice(0, 2000), code: String(code || '').slice(0, 80), status: Number(status) || 0 } : {}) });
       return;
     }
     if (String(process.env.HERMOSO_USAGE || '').toLowerCase() === 'off') return;

@@ -5,7 +5,7 @@ import { withToolListCache } from './list-cache.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { registerTools, instructionsFor, widgetHostScope, withFirstRunLine, firstRunOffers, canonToolGroups, recallClaudeCard } from './tools.mjs';
-import { curatedTokenOf } from './directory-curated.mjs';
+import { curatedTokenOf, listingOf } from './directory-curated.mjs';
 import { installAnswerStates } from './answer-states.mjs';
 import { mcpCtx, connectedProviders, zoneOfCall, getJob, apiPost } from './client.mjs';
 import * as E from './era-2026.mjs';
@@ -99,7 +99,7 @@ export function serveModernFactory(deps) {
   }
 
   async function inner(e, req, token, method, params, { signal, timeout = 60_000, extraStore = {} } = {}) {
-    const store = { token, remote: true, client: e.client || '', claudeApp: !!e.claudeApp, chatgptFull: !!e.chatgptFull, firstRun: e.firstRun || null, accountId: e.user?.accountId || null, ua: e.ua || '', src: e.src || '', clientIp: String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket?.remoteAddress || '').trim().slice(0, 64), ...extraStore };
+    const store = { token, remote: true, client: e.client || '', claudeApp: !!e.claudeApp, chatgptFull: !!e.chatgptFull, firstRun: e.firstRun || null, accountId: e.user?.accountId || null, ua: e.ua || '', src: e.src || '', listing: listingOf(e.scope), clientIp: String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket?.remoteAddress || '').trim().slice(0, 64), ...extraStore };
     e.inflight = (e.inflight || 0) + 1;
     try {
       if (e.closed) return { rpcError: { code: E.ERR.INTERNAL, message: 'This server was just refreshed; send the request again.' } };

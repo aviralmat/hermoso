@@ -11,7 +11,7 @@ const LEAD = Object.freeze({
 });
 const ERR_KEY = 'hermoso.ai/error', HINTS_KEY = 'hermoso.ai/hints';
 const PLAN_CODES = new Set(['posting_limit', 'autopilot_paid_only', 'model_paid_only']);
-const CONNECT_REMEDIES = new Set(['connect_instagram_via_meta', 'connect_instagram_to_page', 'reconnect_meta_choose_business']);
+const CONNECT_REMEDIES = new Set(['connect_instagram_via_meta', 'connect_instagram_to_page', 'reconnect_meta_choose_business', 'tick_ad_account']);
 
 export function answerStateOf(result) {
   if (!result || typeof result !== 'object' || result.isError !== true) return null;

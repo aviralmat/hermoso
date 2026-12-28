@@ -950,6 +950,7 @@ export const curatedTokenOf = (directory) => {
   const tok = s.slice(CURATED_DIRECTORY_PREFIX.length);
   return isCuratedToken(tok) ? tok : null;
 };
+export const listingOf = (scope) => String((scope && (scope.app || curatedTokenOf(scope.directory) || (scope.directory ? 'directory' : ''))) || 'main').slice(0, 40);
 export const PARTNER_DIRECTORY_PREFIX = 'partner:';
 export const PARTNER_ROSTERS = Object.freeze({
   gemini: Object.freeze([

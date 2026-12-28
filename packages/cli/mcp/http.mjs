@@ -8,7 +8,7 @@ import { SUPPORTED_PROTOCOL_VERSIONS, LATEST_PROTOCOL_VERSION, ListToolsRequestS
 import { Server as LowLevelServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { registerTools, warmFocusedScopes, readChatgptDirectory, MCP_INSTRUCTIONS, instructionsFor, parseToolScope, DEFAULT_TOOL_GROUPS, anonDiscoveryGroups, widgetHostScope, withFirstRunLine, firstRunOffers, recallClaudeCard, setClaudeCardMemory } from './tools.mjs';
 import { chatgptExtRequested, claudeAppOn, claudeAppScopeBlocks } from './openai-extensions.mjs';
-import { CURATED_SCOPES, isCuratedToken, mcpPathScope } from './directory-curated.mjs';
+import { CURATED_SCOPES, isCuratedToken, listingOf, mcpPathScope } from './directory-curated.mjs';
 import { mcpCtx, connectedProviders, zoneOfCall, CLI_PKG } from './client.mjs';
 import { serveModernFactory } from './era-2026-serve.mjs';
 import { installAnswerStates } from './answer-states.mjs';
@@ -285,7 +285,7 @@ const inflightNameOf = (body) => { const msgs = Array.isArray(body) ? body : [bo
       onsessioninitialized: (id) => { entry.lastSeen = Date.now(); sessions.set(id, entry); sweepSessions(); },
     });
     transport.onclose = () => { if (transport.sessionId) dropSession(transport.sessionId, 'transport closed'); };
-    entry = { restored: !!restore, transport, server, user, lastSeen: Date.now(), client: remembered, ua: String(req.headers['user-agent'] || '').slice(0, 120), src: srcOf(req), startedAt: Date.now(), listed: false, calls: 0, connectSeen: true, firstRun, chatgptFull, claudeApp: claudeAppOn({ client: remembered || hostName, ua: String(req.headers['user-agent'] || ''), widgetHost, scoped: claudeAppScopeBlocks(scope) }) };
+    entry = { restored: !!restore, listing: listingOf(scope), transport, server, user, lastSeen: Date.now(), client: remembered, ua: String(req.headers['user-agent'] || '').slice(0, 120), src: srcOf(req), startedAt: Date.now(), listed: false, calls: 0, connectSeen: true, firstRun, chatgptFull, claudeApp: claudeAppOn({ client: remembered || hostName, ua: String(req.headers['user-agent'] || ''), widgetHost, scoped: claudeAppScopeBlocks(scope) }) };
     if (entry.claudeApp) await recallClaudeCard(user.accountId || null);
     if (!restore && typeof onSessionStart === 'function') { try { onSessionStart({ accountId: user.accountId || null, userId: user.userId || null, client: entry.client, ua: entry.ua, src: entry.src }); } catch {} }
     if (entry.client && !restore) console.error(`[mcp-remote] client: ${entry.client}`);
@@ -421,7 +421,7 @@ const inflightNameOf = (body) => { const msgs = Array.isArray(body) ? body : [bo
     for (const k of idKeys) inflight.set(k, rec);
     const free = () => { for (const k of idKeys) if (inflight.get(k) === rec) inflight.delete(k); release(); };
     res.once('close', free);
-    try { await mcpCtx.run({ token, remote: true, client: entry.client || '', claudeApp: !!entry.claudeApp, chatgptFull: !!entry.chatgptFull, firstRun: entry.firstRun || null, accountId: entry.user?.accountId || null, ua: entry.ua || '', src: entry.src || '', tz: zoneOfCall(req.body), clientIp: String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket?.remoteAddress || '').trim().slice(0, 64) }, () => entry.transport.handleRequest(req, res, req.body)); }
+    try { await mcpCtx.run({ token, remote: true, client: entry.client || '', claudeApp: !!entry.claudeApp, chatgptFull: !!entry.chatgptFull, firstRun: entry.firstRun || null, accountId: entry.user?.accountId || null, ua: entry.ua || '', src: entry.src || '', listing: entry.listing || '', tz: zoneOfCall(req.body), clientIp: String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket?.remoteAddress || '').trim().slice(0, 64) }, () => entry.transport.handleRequest(req, res, req.body)); }
     finally { if (wall) clearTimeout(wall); free(); }
     for (const k of rpcCancelledIdKeys(req.body)) {
       const r = inflight.get(k);
