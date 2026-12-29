@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import { HermosoError } from '../errors.mjs';
 import { media, checkAgainst, loadRef, callJson, callBytes, sleep, parseJson, pcmToWav, contentBlocks, imageBytes } from './util.mjs';
 
+// Preserve Gemini model parts (including thought signatures) across tool calls.
+const geminiCallReplay = new Map();
+
 export function createGoogleProvider({ apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY, baseUrl = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta', fetch: f = globalThis.fetch, models = {} } = {}) {
   const M = {
     image: models.image || process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image',
@@ -92,6 +95,9 @@ export function createGoogleProvider({ apiKey = process.env.GEMINI_API_KEY || pr
         if (!parts.length && blockedWhy(data)) throw new HermosoError(`google declined (${blockedWhy(data)}).`, { code: 'refused', provider: 'google' });
         const text = parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('');
         const toolCalls = parts.filter((p) => p.functionCall).map((p) => ({ id: p.functionCall.id || `call_${crypto.randomBytes(6).toString('hex')}`, name: p.functionCall.name, input: p.functionCall.args || {} }));
+        const functionParts = parts.filter(p => p.functionCall);
+        toolCalls.forEach((call,i)=>{const originalId=functionParts[i].functionCall.id||null; geminiCallReplay.set(call.id,{parts,originalId}); if(i===0)call.googleParts=parts;});
+        while (geminiCallReplay.size > 2048) geminiCallReplay.delete(geminiCallReplay.keys().next().value);
         const u = data?.usageMetadata;
         return {
           text, json: schema && !toolCalls.length ? parseJson(text, 'google') : null, toolCalls, model: m, provider: 'google',
@@ -121,8 +127,11 @@ async function toGemini(messages) {
       let response; try { response = JSON.parse(text); } catch { response = { result: text }; }
       if (!response || typeof response !== 'object' || Array.isArray(response)) response = { result: response };
       const images = await toParts(blocks.filter((b) => b.type === 'image'));
-      out.push({ role: 'user', parts: [{ functionResponse: { name: m.name || 'tool', ...(m.toolCallId ? { id: m.toolCallId } : {}), response } }, ...images] });
+      out.push({ role: 'user', parts: [{ functionResponse: { name: m.name || 'tool', ...(geminiCallReplay.has(m.toolCallId) ? (geminiCallReplay.get(m.toolCallId).originalId ? { id: geminiCallReplay.get(m.toolCallId).originalId } : {}) : (m.toolCallId ? { id: m.toolCallId } : {})), response } }, ...images] });
     } else if (m.role === 'assistant') {
+      const calls=m.toolCalls||[];
+      const saved=calls.find(c=>Array.isArray(c.googleParts))?.googleParts || calls.map(c=>geminiCallReplay.get(c.id)?.parts).find(Boolean);
+      if(saved) { const originals=saved.filter(p=>p.functionCall); calls.forEach((c,i)=>geminiCallReplay.set(c.id,{parts:saved,originalId:originals[i]?.functionCall?.id||null})); out.push({role:'model',parts:saved}); continue; }
       const parts = [...(text ? [{ text }] : []), ...(m.toolCalls || []).map((c) => ({ functionCall: { name: c.name, args: c.input || {}, ...(c.id ? { id: c.id } : {}) } }))];
       out.push({ role: 'model', parts: parts.length ? parts : [{ text: '' }] });
     } else {
