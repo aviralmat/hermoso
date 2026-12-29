@@ -140,6 +140,7 @@ export const INSTAGRAM_LOGIN_TOOLS = new Set([
   'list_meta_conversations', 'read_meta_conversation', 'reply_to_meta_message',
   'meta_messenger_profile', 'instagram_mentions',
   'list_instagram_collab_invites', 'list_instagram_collab_media', 'respond_instagram_collab_invite', 'search_instagram_audio',
+  'instagram_follow_status', 'instagram_publishing_limit', 'instagram_posting_hold',
   'list_instagram_dm_automations', 'save_instagram_dm_automation', 'test_instagram_dm_automation', 'delete_instagram_dm_automation',
 ]);
 export const isWhatsAppTool = (name) => /whatsapp/.test(String(name || ''));
